@@ -208,6 +208,7 @@ def test_vision_descriptions_are_batched_and_keep_order(monkeypatch):
     )
 
     assert [frame.timestamp for frame in frames] == [1.0, 2.0, 3.0]
+    assert [frame.index for frame in frames] == [0, 1, 2]
     assert [call[0] for call in calls] == [2, 1]
     assert all(call[2] == "5m" for call in calls)
     assert warnings == []
@@ -253,6 +254,7 @@ def test_vision_batch_failure_preserves_successful_descriptions(monkeypatch):
     )
 
     assert [frame.timestamp for frame in frames] == [3.0]
+    assert [frame.index for frame in frames] == [2]
     assert len(warnings) == 1
     assert "Vision batch 1" in warnings[0]
     assert "synthetic vision timeout" in warnings[0]
