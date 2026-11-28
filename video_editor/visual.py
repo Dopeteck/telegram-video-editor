@@ -171,16 +171,25 @@ def parse_vision_response(content: str, timestamps: Sequence[float]) -> tuple[Fr
     rows = payload.get("frames") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
         raise ValueError("Vision model response must contain a frames list.")
+    if len(rows) != len(timestamps):
+        raise ValueError(
+            f"Vision model returned {len(rows)} frame descriptions for {len(timestamps)} sampled images."
+        )
     insights: list[FrameInsight] = []
     for index, timestamp in enumerate(timestamps):
-        row = rows[index] if index < len(rows) and isinstance(rows[index], dict) else {}
+        row = rows[index]
+        if not isinstance(row, dict):
+            raise ValueError(f"Vision model frame {index + 1} is not an object.")
+        description = str(row.get("description") or "").strip()
+        if not description:
+            raise ValueError(f"Vision model omitted the description for frame {index + 1}.")
         subjects = row.get("visible_subjects", [])
         if not isinstance(subjects, list):
             subjects = []
         insights.append(FrameInsight(
             index=index,
             timestamp=float(timestamp),
-            description=str(row.get("description") or "No clear visual description returned")[:500],
+            description=description[:500],
             shot_type=str(row.get("shot_type") or "unknown")[:40],
             content_type=str(row.get("content_type") or "other").lower()[:32],
             visual_format=str(row.get("visual_format") or "unknown").lower()[:40],
@@ -267,15 +276,13 @@ def _frange(start: float, stop: float, step: float):
         value += step
 
 
-def describe_frames_with_ollama(
+def _describe_frame_batch(
     images: Sequence[dict[str, Any]],
     *,
     model: str,
     ollama_url: str,
-    timeout_seconds: int = 300,
+    timeout_seconds: int,
 ) -> tuple[FrameInsight, ...]:
-    if not images:
-        return ()
     timestamps = [float(item["timestamp"]) for item in images]
     mapping = "\n".join(
         f"Image {index}: timestamp {timestamp:.2f} seconds"
@@ -301,8 +308,10 @@ def describe_frames_with_ollama(
         "model": model,
         "stream": False,
         "format": "json",
-        "keep_alive": 0,
-        "options": {"temperature": 0.1, "num_ctx": 8192, "num_predict": 900},
+        # Keep the vision model warm across small batches; unloading after every
+        # batch is disproportionately expensive on CPU-only runners.
+        "keep_alive": "5m",
+        "options": {"temperature": 0.1, "num_ctx": 4096, "num_predict": 500},
         "messages": [{
             "role": "user",
             "content": prompt,
@@ -325,6 +334,49 @@ def describe_frames_with_ollama(
         raise RuntimeError(f"Cannot reach Ollama vision model at {ollama_url}: {exc}") from exc
     content = result.get("message", {}).get("content", "")
     return parse_vision_response(content, timestamps)
+
+
+def describe_frames_with_ollama(
+    images: Sequence[dict[str, Any]],
+    *,
+    model: str,
+    ollama_url: str,
+    timeout_seconds: int = 180,
+    batch_size: int = 2,
+    warnings: list[str] | None = None,
+) -> tuple[FrameInsight, ...]:
+    """Describe small frame batches so a slow CPU VLM cannot discard all samples."""
+    if not images:
+        return ()
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1.")
+
+    insights: list[FrameInsight] = []
+    failures: list[str] = []
+    for offset in range(0, len(images), batch_size):
+        batch = images[offset:offset + batch_size]
+        batch_number = offset // batch_size + 1
+        try:
+            insights.extend(_describe_frame_batch(
+                batch,
+                model=model,
+                ollama_url=ollama_url,
+                timeout_seconds=timeout_seconds,
+            ))
+        except Exception as exc:
+            message = (
+                f"Vision batch {batch_number} (frames {offset + 1}-{offset + len(batch)}) "
+                f"failed: {str(exc)[:500]}"
+            )
+            failures.append(message)
+            if warnings is not None:
+                warnings.append(message)
+
+    # The analysis pipeline supplies a warning collector and can keep partial
+    # descriptions. Direct callers retain fail-fast behavior if any batch fails.
+    if warnings is None and failures:
+        raise RuntimeError("; ".join(failures))
+    return tuple(insights)
 
 
 def face_focus_at(
@@ -381,11 +433,23 @@ def analyze_video(
         # Preserve the transcript-based edit if optional local visual sampling fails.
         images, faces = [], ()
         warnings.append(str(exc)[:500])
+    vision_warnings: list[str] = []
     try:
         frames = describe_frames_with_ollama(
-            images, model=model, ollama_url=ollama_url, timeout_seconds=timeout_seconds
+            images,
+            model=model,
+            ollama_url=ollama_url,
+            timeout_seconds=timeout_seconds,
+            batch_size=2,
+            warnings=vision_warnings,
         )
-        vision_status = "completed" if frames else "no_frames"
+        if frames:
+            vision_status = "completed" if len(frames) == len(images) else "partial"
+        elif images and vision_warnings:
+            vision_status = "unavailable"
+        else:
+            vision_status = "no_frames"
+        warnings.extend(vision_warnings)
     except Exception as exc:
         frames = ()
         vision_status = "unavailable"
