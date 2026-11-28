@@ -417,7 +417,7 @@ def analyze_video(
     model: str = "qwen3-vl:2b",
     ollama_url: str = "http://127.0.0.1:11434",
     max_frames: int = 6,
-    timeout_seconds: int = 300,
+    timeout_seconds: int = 180,
 ) -> VisualAnalysis:
     """Inspect scenes, sampled frames and face positions using local tools."""
     warnings: list[str] = []
