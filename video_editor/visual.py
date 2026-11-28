@@ -357,12 +357,16 @@ def describe_frames_with_ollama(
         batch = images[offset:offset + batch_size]
         batch_number = offset // batch_size + 1
         try:
-            insights.extend(_describe_frame_batch(
+            batch_insights = _describe_frame_batch(
                 batch,
                 model=model,
                 ollama_url=ollama_url,
                 timeout_seconds=timeout_seconds,
-            ))
+            )
+            insights.extend(
+                replace(frame, index=offset + index)
+                for index, frame in enumerate(batch_insights)
+            )
         except Exception as exc:
             message = (
                 f"Vision batch {batch_number} (frames {offset + 1}-{offset + len(batch)}) "
