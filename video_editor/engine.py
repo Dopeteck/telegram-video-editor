@@ -985,5 +985,12 @@ def process_r2_clip(
             "visual_frames_count": len(visual_analysis.frames),
             "face_observations_count": len(visual_analysis.faces),
             "scene_changes_count": len(visual_analysis.scene_changes),
+            "visual_warnings": list(visual_analysis.warnings),
+            "editorial_rationale": plan.editorial_profile.rationale,
+            "broll_cues": [asdict(cue) for cue in plan.broll_cues],
+            "punch_ins": [asdict(cue) for cue in plan.punch_ins],
+            "callouts": [asdict(cue) for cue in plan.callouts],
+            "graphic_cues": [cue.to_dict() for cue in plan.graphic_cues],
+            "rejected_cues": list(plan.rejected_cues),
             "duration_seconds": round(details["duration"], 3),
         }
