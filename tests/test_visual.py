@@ -158,3 +158,101 @@ def test_visual_analysis_preserves_edit_when_opencv_sampling_fails(monkeypatch, 
     assert result.vision_status == "no_frames"
     assert result.faces == ()
     assert any("synthetic OpenCV decode failure" in warning for warning in result.warnings)
+
+
+def test_parse_vision_response_rejects_missing_frame_descriptions():
+    try:
+        parse_vision_response(json.dumps({"frames": []}), [1.0])
+    except ValueError as exc:
+        assert "0 frame descriptions for 1 sampled images" in str(exc)
+    else:
+        raise AssertionError("missing frame descriptions must be rejected")
+
+
+def test_vision_descriptions_are_batched_and_keep_order(monkeypatch):
+    import video_editor.visual as visual
+
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({"message": {"content": json.dumps(self.payload)}}).encode()
+
+    def fake_urlopen(request, timeout):
+        body = json.loads(request.data.decode())
+        calls.append((len(body["messages"][0]["images"]), timeout, body["keep_alive"]))
+        count = len(body["messages"][0]["images"])
+        return FakeResponse({
+            "frames": [{"description": f"visible frame {i + 1}"} for i in range(count)]
+        })
+
+    monkeypatch.setattr(visual.urllib.request, "urlopen", fake_urlopen)
+    images = [
+        {"timestamp": 1.0, "image": "a"},
+        {"timestamp": 2.0, "image": "b"},
+        {"timestamp": 3.0, "image": "c"},
+    ]
+    warnings = []
+    frames = visual.describe_frames_with_ollama(
+        images, model="qwen3-vl:2b", ollama_url="http://localhost:11434",
+        batch_size=2, warnings=warnings,
+    )
+
+    assert [frame.timestamp for frame in frames] == [1.0, 2.0, 3.0]
+    assert [call[0] for call in calls] == [2, 1]
+    assert all(call[2] == "5m" for call in calls)
+    assert warnings == []
+
+
+def test_vision_batch_failure_preserves_successful_descriptions(monkeypatch):
+    import urllib.error
+    import video_editor.visual as visual
+
+    calls = 0
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "message": {
+                    "content": json.dumps({"frames": [{"description": "A close-up of a phone"}]})
+                }
+            }).encode()
+
+    def fake_urlopen(request, timeout):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise urllib.error.URLError("synthetic vision timeout")
+        return FakeResponse()
+
+    monkeypatch.setattr(visual.urllib.request, "urlopen", fake_urlopen)
+    images = [
+        {"timestamp": 1.0, "image": "a"},
+        {"timestamp": 2.0, "image": "b"},
+        {"timestamp": 3.0, "image": "c"},
+    ]
+    warnings = []
+    frames = visual.describe_frames_with_ollama(
+        images, model="qwen3-vl:2b", ollama_url="http://localhost:11434",
+        batch_size=2, warnings=warnings,
+    )
+
+    assert [frame.timestamp for frame in frames] == [3.0]
+    assert len(warnings) == 1
+    assert "Vision batch 1" in warnings[0]
+    assert "synthetic vision timeout" in warnings[0]
