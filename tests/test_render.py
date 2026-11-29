@@ -118,3 +118,56 @@ def test_ffmpeg_renders_landscape_broll_without_cropping_the_foreground(tmp_path
     assert details["height"] == 640
     assert details["has_audio"] is True
     assert 2.8 <= details["duration"] <= 3.1
+
+
+
+def test_podcast_monochrome_filter_suppresses_broll_zoom_and_graphics():
+    from video_editor.director import EditorialProfile, GraphicCue
+
+    graph = build_filter_complex(
+        [BrollCue(1.0, 2.5, "stock", "cutaway", "matching words")],
+        720, 1280,
+        punch_ins=[PunchInCue(1.0, 2.5, 1.08, "emphasis")],
+        callouts=[CalloutCue(1.0, 2.5, "spoken phrase", "key point")],
+        graphic_cues=[
+            GraphicCue(1.0, 2.5, "quote", "spoken phrase", "", "highlight")
+        ],
+        editorial_profile=EditorialProfile(
+            "interview", "minimal", "medium",
+            visual_treatment="podcast_monochrome",
+        ),
+        include_captions=False,
+    )
+    assert "eq=saturation=0:contrast=1.08" in graph
+    assert "[1:v]" not in graph
+    assert "drawtext=" not in graph
+    assert "scale=778:1382" not in graph
+    assert graph.endswith("null[vout]")
+
+
+def test_podcast_caption_style_uses_uppercase_phrase_beats_without_karaoke(tmp_path):
+    from video_editor.engine import write_ass_captions
+
+    words = (
+        TranscriptWord(0.0, 0.25, "This"),
+        TranscriptWord(0.25, 0.5, "is"),
+        TranscriptWord(0.5, 0.75, "a"),
+        TranscriptWord(0.75, 1.0, "test"),
+        TranscriptWord(1.0, 1.25, "of"),
+        TranscriptWord(1.25, 1.5, "the"),
+        TranscriptWord(1.5, 1.75, "podcast"),
+        TranscriptWord(1.75, 2.0, "caption."),
+    )
+    transcript = [TranscriptSegment(
+        0.0, 2.0, "This is a test of the podcast caption.", words
+    )]
+    path = tmp_path / "podcast-captions.ass"
+    write_ass_captions(transcript, path, 720, 1280, style="podcast")
+    content = path.read_text(encoding="utf-8")
+    dialogue = [line for line in content.splitlines() if line.startswith("Dialogue:")]
+    assert len(dialogue) == 2
+    assert "THIS IS A TEST" in dialogue[0]
+    assert "OF THE PODCAST CAPTION." in dialogue[1]
+    assert r"\an5\pos(360,512)" in dialogue[0]
+    assert r"\kf" not in content
+    assert "Liberation Sans Narrow" in content
