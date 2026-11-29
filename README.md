@@ -16,6 +16,7 @@ A **separate post-processing system** for finished clips produced by Chopify. It
 - Uses B-roll only when its catalogue description/tags match at least two distinctive concepts in an exact, time-aligned transcript quote. Landscape footage is shown in full over a blurred background instead of being center-cropped. Automatic zooms are limited to one subtle emphasis move; a weak visual cue is rejected.
 - Detects likely burned-in subtitles with Tesseract OCR. In `auto` mode it preserves existing captions and adds new ones only when no existing text is detected; uncertain OCR fails safe and preserves the source.
 - When captions are needed, uses Faster-Whisper word timestamps to render short karaoke-style caption beats with an active-word highlight and safe frame margins. It also normalises dialogue loudness and uploads a separate MP4 plus an edit-plan JSON manifest.
+- Adds an optional `podcast_monochrome` treatment for interviews: detects and crops the sharp foreground band out of blurred portrait padding, tracks the visible speaker to keep the vertical crop centred, applies a high-contrast black-and-white look, and renders compact uppercase phrase captions without karaoke highlighting or decorative overlays. Other genres retain the standard renderer.
 - Delivers the edited result into Telegram automatically when Telegram secrets are configured.
 
 If the B-roll catalogue is missing or empty, the local AI planner can still choose a content profile, designed transcript-grounded graphics, useful punch-ins and callouts. It does not invent footage or download random stock video. In the manual workflow, `caption_mode` defaults to `auto`; `preserve` never adds subtitles, and `force` is only for a source known to have no burned-in captions.
@@ -24,7 +25,7 @@ If the B-roll catalogue is missing or empty, the local AI planner can still choo
 
 1. A clip is produced by the existing clipper and uploaded to R2 under `jobs/<job_id>/<filename>.mp4`.
 2. Open **Actions → Edit finished clip → Run workflow** in this repository.
-3. Enter the exact R2 object key in `clip_key`.
+3. Enter the exact R2 object key in `clip_key`. Choose `visual_treatment=auto` to let the local editorial planner select a style, or force `podcast_monochrome` for an interview/podcast clip.
 4. The editor transcribes, plans, renders, and writes a new result to `edited/<workflow_run_id>/`.
 5. The local vision model inspects sampled frames, while FFmpeg detects scene changes and OpenCV samples face positions. The Editorial Director combines the transcript and visual observations to choose a content profile, visual mode and energy level.
 6. The director may propose contextual B-roll, a restrained face-aware punch-in, simple exact-phrase callouts, and designed impact/stat/quote/step graphics. Deterministic validation rejects unsafe timestamps, invented B-roll IDs, unspoken graphic text, mistimed phrases and overlapping graphics.
