@@ -611,13 +611,13 @@ def write_ass_captions(
             continue
 
         # Compatibility fallback for transcripts created without word timestamps.
-        caption = str(segment.text).replace("\\\\", "").replace("{", "(").replace("}", ")").replace("\\n", " ").replace("\\r", " ")
+        caption = str(segment.text).replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ").replace("\r", " ")
         if style == "podcast":
             caption = caption.upper()
         if caption:
             wrapped = textwrap.fill(
                 caption, width=max_chars, break_long_words=True, break_on_hyphens=False
-            ).replace("\\n", r"\\N")
+            ).replace("\n", r"\N")
             lines.append(
                 f"Dialogue: 0,{_ass_timestamp(segment.start)},{_ass_timestamp(segment.end)},Default,,0,0,0,,{position}{wrapped}"
             )
