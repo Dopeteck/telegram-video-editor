@@ -177,6 +177,7 @@ def test_podcast_caption_style_uses_uppercase_phrase_beats_without_karaoke(tmp_p
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
 def test_podcast_portrait_reframe_detects_real_band_and_renders_9x16(tmp_path):
     from video_editor.engine import prepare_podcast_portrait
+    from video_editor.visual import FaceObservation
 
     source = tmp_path / "embedded-landscape.mp4"
     output = tmp_path / "podcast-portrait.mp4"
@@ -190,9 +191,21 @@ def test_podcast_portrait_reframe_detects_real_band_and_renders_9x16(tmp_path):
         check=True,
         capture_output=True,
     )
-    rendered, manifest = prepare_podcast_portrait(source, output, [], 2.0)
+    faces = [
+        FaceObservation(0.0, 0.55, 0.50, 0.12, 0.18),
+        FaceObservation(0.1, 0.54, 0.50, 0.12, 0.18),
+        FaceObservation(0.2, 0.56, 0.50, 0.12, 0.18),
+        FaceObservation(0.8, 0.34, 0.50, 0.12, 0.18),
+        FaceObservation(0.9, 0.35, 0.50, 0.12, 0.18),
+        FaceObservation(1.0, 0.34, 0.50, 0.12, 0.18),
+        FaceObservation(1.5, 0.55, 0.50, 0.12, 0.18),
+        FaceObservation(1.6, 0.56, 0.50, 0.12, 0.18),
+        FaceObservation(1.7, 0.55, 0.50, 0.12, 0.18),
+    ]
+    rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
     assert rendered == output
     assert manifest["applied"] is True
+    assert manifest["face_observations_used"] == len(faces)
     details = probe_video(output)
     assert details["width"] == 720
     assert details["height"] == 1280
