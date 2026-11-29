@@ -30,6 +30,15 @@ on:
           - auto
           - preserve
           - force
+      visual_treatment:
+        description: "Visual look for this finished clip"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - standard
+          - podcast_monochrome
 
 permissions:
   contents: read
@@ -158,6 +167,7 @@ jobs:
           CATALOG_KEY: ${{ inputs.catalog_key }}
           WHISPER_MODEL: ${{ inputs.whisper_model }}
           CAPTION_MODE: ${{ inputs.caption_mode }}
+          VISUAL_TREATMENT: ${{ inputs.visual_treatment }}
           JOB_ID: ${{ github.run_id }}
         run: |
           python -m video_editor process-r2 \
@@ -166,6 +176,7 @@ jobs:
             --catalog-key "$CATALOG_KEY" \
             --whisper-model "$WHISPER_MODEL" \
             --caption-mode "$CAPTION_MODE" \
+            --visual-treatment "$VISUAL_TREATMENT" \
             --model "$AI_MODEL" \
             --vision-model "$AI_VISION_MODEL" \
             --ollama-url "$OLLAMA_HOST"
