@@ -539,7 +539,9 @@ def build_face_crop_x_expression(
             index += 1
 
     expression = str(states[-1][1])
-    for switch_at, previous_position in reversed(states[1:]):
+    for state_index in range(len(states) - 1, 0, -1):
+        switch_at = states[state_index][0]
+        previous_position = states[state_index - 1][1]
         expression = (
             f"if(lt(t\\,{switch_at:.3f})\\,{previous_position}\\,{expression})"
         )
