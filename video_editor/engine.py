@@ -364,6 +364,347 @@ def _timestamp(seconds: float) -> str:
     return f"{int(minutes):02d}:{remainder:05.2f}"
 
 
+@dataclass(frozen=True)
+class SocialCutPlan:
+    start: float
+    end: float
+    hook_quote: str
+    focus: str
+    reason: str
+    content_type: str = "interview"
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+SOCIAL_CUT_CONTENT_TYPES = {
+    "gaming", "sports", "tutorial", "education", "business", "news",
+    "interview", "vlog", "travel", "music", "product", "entertainment",
+    "documentary", "other",
+}
+SOCIAL_FILLER_WORDS = {"um", "uh", "erm", "er", "hmm"}
+
+
+def _normalise_spoken_word(value: str) -> str:
+    return re.sub(r"[^a-z']+", "", str(value or "").casefold().replace("’", "'"))
+
+
+def _is_filler_word(value: str) -> bool:
+    return _normalise_spoken_word(value) in SOCIAL_FILLER_WORDS
+
+
+def validate_social_cut_plan(
+    payload: dict[str, Any],
+    transcript: list[TranscriptSegment],
+    source_duration: float,
+    *,
+    minimum_seconds: float = 40.0,
+    maximum_seconds: float = 60.0,
+) -> SocialCutPlan:
+    """Validate one transcript-grounded, self-contained short-form selection."""
+    if not isinstance(payload, dict):
+        raise ValueError("Social cut planner must return a JSON object.")
+
+    raw_start, raw_end = payload.get("start"), payload.get("end")
+    try:
+        start, end = float(raw_start), float(raw_end)
+    except (TypeError, ValueError):
+        raise ValueError("Social cut planner did not return numeric start/end times.")
+
+    if not math.isfinite(start) or not math.isfinite(end):
+        raise ValueError("Social cut timestamps must be finite numbers.")
+    if start < 0 or end <= start or end > source_duration:
+        raise ValueError("Social cut timestamps are outside the source clip.")
+
+    timed_words = sorted(
+        (
+            word for segment in transcript for word in (segment.words or ())
+            if word.end > word.start and word.start < end and word.end > start
+        ),
+        key=lambda word: (word.start, word.end),
+    )
+    if not timed_words:
+        raise ValueError("Social short-form editing requires word-level transcript timestamps.")
+
+    # Snap to speech boundaries instead of cutting into a spoken word.
+    first_word = min(timed_words, key=lambda word: abs(word.start - start))
+    last_word = min(timed_words, key=lambda word: abs(word.end - end))
+    if abs(first_word.start - start) > 3.0 or abs(last_word.end - end) > 3.0:
+        raise ValueError("The proposed social cut does not align closely enough with spoken words.")
+    start, end = first_word.start, last_word.end
+    if end - start < minimum_seconds or end - start > maximum_seconds:
+        raise ValueError(
+            f"Chosen social cut must be {minimum_seconds:.0f}–{maximum_seconds:.0f} seconds after speech-boundary alignment."
+        )
+
+    hook_quote = str(payload.get("hook_quote") or "").strip()[:180]
+    if not hook_quote:
+        raise ValueError("Social cut planner must identify an exact spoken opening hook.")
+    hook_window = _find_timed_phrase(hook_quote, transcript, near=start)
+    if hook_window is None:
+        raise ValueError("The proposed opening hook is not an exact transcript phrase.")
+    hook_start, hook_end = hook_window
+    if hook_start < start - 0.35 or hook_end > start + 8.0:
+        raise ValueError("The proposed hook does not land near the beginning of the selected cut.")
+
+    focus = re.sub(r"\s+", " ", str(payload.get("focus") or "")).strip()[:120]
+    reason = re.sub(r"\s+", " ", str(payload.get("reason") or "")).strip()[:240]
+    content_type = str(payload.get("content_type") or "interview").strip().lower()
+    if content_type not in SOCIAL_CUT_CONTENT_TYPES:
+        content_type = "interview"
+
+    return SocialCutPlan(
+        start=round(start, 3),
+        end=round(end, 3),
+        hook_quote=hook_quote,
+        focus=focus or "Focused short-form argument",
+        reason=reason or "A self-contained argument with a clear opening and payoff.",
+        content_type=content_type,
+    )
+
+
+def create_social_cut_plan(
+    transcript: list[TranscriptSegment],
+    source_duration: float,
+    *,
+    model: str = "qwen3:4b-instruct-2507-q4_K_M",
+    ollama_url: str = "http://127.0.0.1:11434",
+    timeout_seconds: int = 180,
+) -> SocialCutPlan:
+    """Ask the local editorial model for the strongest 40–60 second continuous passage."""
+    if not transcript or not any(segment.words for segment in transcript):
+        raise ValueError("Social short-form editing requires speech and word-level timestamps.")
+
+    transcript_text = "\n".join(
+        f"[{_timestamp(row.start)} - {_timestamp(row.end)}] {row.text}"
+        for row in transcript
+    )
+    system_prompt = """You are a precise short-form story editor.
+Select ONE continuous passage from the source transcript for a high-retention social video.
+Return JSON only with this exact shape:
+{
+  "start": 12.4,
+  "end": 62.1,
+  "hook_quote": "an exact opening phrase spoken near the selected start",
+  "focus": "the one clear idea this cut communicates",
+  "reason": "why this exact passage is self-contained and worth watching",
+  "content_type": "interview"
+}
+Rules:
+- Choose a single continuous passage between 40 and 60 seconds long. Never stitch unrelated parts together.
+- Prefer a strong opening hook in the first 3 seconds, a clear development, and a satisfying payoff or conclusion.
+- Keep one central idea. Exclude later topic drift, tangents, repeated explanations, long dead-air pauses, and setup that does not help the story.
+- Use the timestamps from the transcript. Start and end at spoken-word boundaries; do not cut a word in half.
+- The hook_quote MUST be an exact contiguous spoken phrase from within the first 8 seconds of the selected passage.
+- Preserve the speaker's meaning and context. Do not invent words, claims, statistics, or framing.
+- Do not choose rage-bait, hate-farming, or misleading snippets. Do not make the speaker sound more extreme than they are.
+- Return one best option, not alternatives. If the whole source has no suitable passage, still choose the clearest complete passage within the duration limit and explain the limitation honestly.
+"""
+    request_body = {
+        "model": model,
+        "stream": False,
+        "format": "json",
+        "keep_alive": "5m",
+        "options": {"temperature": 0.1, "num_ctx": 12288, "num_predict": 450},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "source_duration_seconds": round(source_duration, 2),
+                        "transcript": transcript_text[:24000],
+                        "target_duration_seconds": {"minimum": 40, "maximum": 60},
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        ],
+    }
+    request = urllib.request.Request(
+        ollama_url.rstrip("/") + "/api/chat",
+        data=json.dumps(request_body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(1200).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Social cut planner failed with HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Cannot reach Ollama at {ollama_url}: {exc}") from exc
+    try:
+        payload = json.loads(result.get("message", {}).get("content", ""))
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Ollama did not return a valid social cut selection.") from exc
+    return validate_social_cut_plan(payload, transcript, source_duration)
+
+
+def build_speech_edit_ranges(
+    transcript: list[TranscriptSegment],
+    start: float,
+    end: float,
+    *,
+    max_pause_seconds: float = 0.85,
+    retained_pause_seconds: float = 0.18,
+    remove_fillers: bool = True,
+) -> list[tuple[float, float]]:
+    """Build source ranges that keep speech, shorten long pauses, and optionally remove clear fillers."""
+    words = sorted(
+        (
+            word for segment in transcript for word in (segment.words or ())
+            if word.start >= start - 0.05 and word.end <= end + 0.05 and word.end > word.start
+        ),
+        key=lambda word: (word.start, word.end),
+    )
+    if not words:
+        raise ValueError("No word-level speech was found inside the selected social cut.")
+
+    ranges: list[tuple[float, float]] = []
+    group_start: float | None = None
+    group_end: float | None = None
+    previous_kept = None
+
+    def flush() -> None:
+        nonlocal group_start, group_end, previous_kept
+        if group_start is not None and group_end is not None and group_end > group_start:
+            ranges.append((max(start, group_start), min(end, group_end)))
+        group_start = None
+        group_end = None
+        previous_kept = None
+
+    for word in words:
+        if remove_fillers and _is_filler_word(word.text):
+            if group_start is not None and previous_kept is not None:
+                group_end = min(group_end or previous_kept.end, previous_kept.end + 0.025)
+            flush()
+            continue
+
+        if group_start is None:
+            group_start = max(start, word.start - 0.10)
+            group_end = min(end, word.end + 0.12)
+            previous_kept = word
+            continue
+
+        gap = max(0.0, word.start - previous_kept.end)
+        if gap > max_pause_seconds:
+            group_end = min(end, previous_kept.end + retained_pause_seconds / 2)
+            flush()
+            group_start = max(start, word.start - retained_pause_seconds / 2)
+            group_end = min(end, word.end + 0.12)
+        else:
+            group_end = min(end, word.end + 0.12)
+        previous_kept = word
+
+    flush()
+
+    cleaned: list[tuple[float, float]] = []
+    for range_start, range_end in ranges:
+        range_start = max(start, round(range_start, 3))
+        range_end = min(end, round(range_end, 3))
+        if range_end <= range_start:
+            continue
+        if cleaned and range_start <= cleaned[-1][1] + 0.015:
+            cleaned[-1] = (cleaned[-1][0], max(cleaned[-1][1], range_end))
+        else:
+            cleaned.append((range_start, range_end))
+    if not cleaned:
+        raise ValueError("Speech tightening did not produce any usable edit ranges.")
+    return cleaned
+
+
+def remap_transcript_to_edit_ranges(
+    transcript: list[TranscriptSegment],
+    ranges: list[tuple[float, float]],
+    *,
+    remove_fillers: bool = True,
+) -> list[TranscriptSegment]:
+    """Remap word timestamps onto the compacted timeline for accurate captions."""
+    remapped: list[TranscriptSegment] = []
+    timeline_offset = 0.0
+    for range_start, range_end in ranges:
+        for segment in transcript:
+            mapped_words: list[TranscriptWord] = []
+            for word in segment.words or ():
+                if word.start < range_start or word.end > range_end or word.end <= word.start:
+                    continue
+                if remove_fillers and _is_filler_word(word.text):
+                    continue
+                mapped_words.append(TranscriptWord(
+                    start=round(timeline_offset + word.start - range_start, 3),
+                    end=round(timeline_offset + word.end - range_start, 3),
+                    text=word.text,
+                ))
+            if mapped_words:
+                mapped_words.sort(key=lambda word: word.start)
+                remapped.append(TranscriptSegment(
+                    start=mapped_words[0].start,
+                    end=mapped_words[-1].end,
+                    text=" ".join(word.text for word in mapped_words),
+                    words=tuple(mapped_words),
+                ))
+        timeline_offset += range_end - range_start
+    remapped.sort(key=lambda segment: segment.start)
+    return remapped
+
+
+def render_compacted_speech_video(
+    input_path: Path,
+    output_path: Path,
+    ranges: list[tuple[float, float]],
+) -> Path:
+    """Render the selected speech ranges back-to-back, applying identical cuts to video and audio."""
+    details = probe_video(input_path)
+    if not details["has_audio"]:
+        raise ValueError("Speech compaction requires an audio stream.")
+    if not ranges:
+        raise ValueError("Speech compaction requires at least one source range.")
+
+    filters: list[str] = []
+    concat_inputs: list[str] = []
+    for index, (range_start, range_end) in enumerate(ranges):
+        if range_start < 0 or range_end <= range_start or range_end > details["duration"] + 0.05:
+            raise ValueError("Speech edit range is outside the source video.")
+        duration = range_end - range_start
+        video_label, audio_label = f"vseg{index}", f"aseg{index}"
+        filters.append(
+            f"[0:v]trim=start={range_start:.3f}:end={range_end:.3f},"
+            f"setpts=PTS-STARTPTS[{video_label}]"
+        )
+        fade = min(0.025, duration / 4)
+        fade_out_start = max(0.0, duration - fade)
+        filters.append(
+            f"[0:a]atrim=start={range_start:.3f}:end={range_end:.3f},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:st=0:d={fade:.3f},"
+            f"afade=t=out:st={fade_out_start:.3f}:d={fade:.3f}[{audio_label}]"
+        )
+        concat_inputs.extend((f"[{video_label}]", f"[{audio_label}]"))
+
+    filters.append(
+        "".join(concat_inputs) +
+        f"concat=n={len(ranges)}:v=1:a=1[vout][aout]"
+    )
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(input_path),
+        "-filter_complex", ";".join(filters),
+        "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+        "-movflags", "+faststart", str(output_path),
+    ]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"Speech compaction failed: {(exc.stderr or '')[-1200:]}") from exc
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError("Speech compaction did not produce a video.")
+    return output_path
+
+
 def create_edit_plan(
     transcript: list[TranscriptSegment],
     duration: float,
@@ -1007,6 +1348,7 @@ def process_r2_clip(
     caption_mode: str = "auto",
     vision_model: str = "qwen3-vl:2b",
     visual_treatment: str = "auto",
+    edit_preset: str = "standard",
 ) -> dict[str, Any]:
     clip_key = clip_key.strip()
     if not clip_key or clip_key.startswith("/") or ".." in clip_key.split("/"):
@@ -1026,6 +1368,9 @@ def process_r2_clip(
     if visual_treatment not in {"auto", "standard", "podcast_monochrome"}:
         raise ValueError("visual_treatment must be auto, standard, or podcast_monochrome.")
 
+    if edit_preset not in {"standard", "social_shortform"}:
+        raise ValueError("edit_preset must be standard or social_shortform.")
+
     bucket = os.environ.get("R2_BUCKET", "telegram-video-clipper-uploads").strip()
     client = create_r2_client()
     with tempfile.TemporaryDirectory(prefix="video-editor-") as temp_dir:
@@ -1036,19 +1381,105 @@ def process_r2_clip(
         if not clip_path.is_file() or clip_path.stat().st_size == 0:
             raise RuntimeError(f"R2 download was empty: {clip_key}")
 
-        details = probe_video(clip_path)
-        if details["has_audio"]:
+        source_details = probe_video(clip_path)
+        details = source_details
+        if source_details["has_audio"]:
             transcript, language = transcribe_video(clip_path, whisper_model)
         else:
             transcript, language = [], None
-        assets = load_broll_catalog(client, bucket, catalog_key)
-        visual_analysis = analyze_video(
-            clip_path, details["duration"], model=vision_model, ollama_url=ollama_url
-        )
-        plan = create_edit_plan(
-            transcript, details["duration"], assets, model=model, ollama_url=ollama_url,
-            visual_context=visual_analysis.planner_context(),
-        )
+
+        social_cut_manifest: dict[str, Any] | None = None
+        if edit_preset == "social_shortform":
+            if not transcript:
+                raise RuntimeError("Tight social cut needs spoken dialogue; no usable speech was detected.")
+            if language and str(language).lower().split("-")[0] != "en":
+                raise RuntimeError(
+                    f"Tight social cut currently burns captions in the source language ({language}); "
+                    "this preset requires English source speech for English captions."
+                )
+            social_cut = create_social_cut_plan(
+                transcript, source_details["duration"], model=model, ollama_url=ollama_url,
+            )
+            filler_words_removed_count = sum(
+                1 for segment in transcript for word in segment.words if _is_filler_word(word.text)
+                and social_cut.start <= word.start and word.end <= social_cut.end
+            )
+            speech_ranges = build_speech_edit_ranges(
+                transcript, social_cut.start, social_cut.end,
+                max_pause_seconds=0.85, retained_pause_seconds=0.18,
+                remove_fillers=True,
+            )
+            compacted_duration = sum(end_time - start_time for start_time, end_time in speech_ranges)
+            fillers_removed = True
+            tightening_applied = True
+            if compacted_duration < 35.0:
+                # Keep the AI-selected 40–60 second passage intact rather than
+                # over-tightening it below the requested short-form duration.
+                speech_ranges = [(social_cut.start, social_cut.end)]
+                compacted_duration = social_cut.end - social_cut.start
+                fillers_removed = False
+                tightening_applied = False
+            if not 35.0 <= compacted_duration <= 60.0:
+                raise RuntimeError(
+                    f"The selected social cut would render to {compacted_duration:.1f}s; expected 35–60 seconds."
+                )
+
+            render_source = workdir / "input" / "social-shortform-source.mp4"
+            render_compacted_speech_video(clip_path, render_source, speech_ranges)
+            transcript = remap_transcript_to_edit_ranges(
+                transcript, speech_ranges, remove_fillers=fillers_removed,
+            )
+            details = probe_video(render_source)
+            if not transcript:
+                raise RuntimeError("No captionable speech remained after tightening the selected passage.")
+            if not 35.0 <= details["duration"] <= 60.0:
+                raise RuntimeError(
+                    f"Rendered social cut is {details['duration']:.1f}s; expected 35–60 seconds."
+                )
+            assets = []
+            visual_analysis = analyze_video(
+                render_source, details["duration"], model=vision_model, ollama_url=ollama_url
+            )
+            selected_visual_treatment = "standard" if visual_treatment == "auto" else visual_treatment
+            plan = EditPlan(
+                title=social_cut.focus[:100] or "Tight social cut",
+                broll_cues=(),
+                punch_ins=(),
+                callouts=(),
+                rejected_cues=(),
+                editorial_profile=EditorialProfile(
+                    content_type=social_cut.content_type,
+                    visual_mode="minimal",
+                    energy="high",
+                    rationale=social_cut.reason,
+                    visual_treatment=selected_visual_treatment,
+                ),
+                graphic_cues=(),
+            )
+            social_cut_manifest = {
+                **social_cut.to_dict(),
+                "source_duration_seconds": round(source_details["duration"], 3),
+                "selected_source_duration_seconds": round(social_cut.end - social_cut.start, 3),
+                "rendered_duration_seconds": round(details["duration"], 3),
+                "speech_ranges": [
+                    {"start": round(range_start, 3), "end": round(range_end, 3)}
+                    for range_start, range_end in speech_ranges
+                ],
+                "long_pauses_compacted": tightening_applied,
+                "obvious_fillers_removed": fillers_removed,
+                "fillers_removed_count": filler_words_removed_count if fillers_removed else 0,
+                "visual_policy": "original source footage only; no B-roll, generated footage, logos, or watermark",
+            }
+        else:
+            assets = load_broll_catalog(client, bucket, catalog_key)
+            visual_analysis = analyze_video(
+                clip_path, details["duration"], model=vision_model, ollama_url=ollama_url
+            )
+            plan = create_edit_plan(
+                transcript, details["duration"], assets, model=model, ollama_url=ollama_url,
+                visual_context=visual_analysis.planner_context(),
+            )
+
         if visual_treatment != "auto":
             plan = replace(
                 plan,
@@ -1078,19 +1509,26 @@ def process_r2_clip(
                 raise RuntimeError(f"Selected B-roll asset download was empty: {asset.asset_id}")
             broll_paths[asset.asset_id] = path
 
-        render_source = clip_path
+        if edit_preset == "social_shortform":
+            render_source = workdir / "input" / "social-shortform-source.mp4"
+        else:
+            render_source = clip_path
         portrait_reframe = {
             "applied": False, "reason": "standard treatment selected"
         }
         if plan.editorial_profile.visual_treatment == "podcast_monochrome":
             render_source, portrait_reframe = prepare_podcast_portrait(
-                clip_path, workdir / "input" / "podcast-monochrome-source.mp4",
+                render_source, workdir / "input" / "podcast-monochrome-source.mp4",
                 visual_analysis.faces, details["duration"],
             )
-        add_captions, caption_decision = resolve_caption_policy(
-            caption_mode, render_source, details["duration"],
-            has_transcript=bool(transcript),
-        )
+        if edit_preset == "social_shortform":
+            add_captions = bool(transcript)
+            caption_decision = "forced_english_captions_for_social_shortform"
+        else:
+            add_captions, caption_decision = resolve_caption_policy(
+                caption_mode, render_source, details["duration"],
+                has_transcript=bool(transcript),
+            )
         output_name = f"{clip_path.stem}.edited.mp4"
         output_path = workdir / "output" / output_name
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1106,7 +1544,10 @@ def process_r2_clip(
 
         manifest = {
             "source_key": clip_key, "output_key": output_key,
+            "edit_preset": edit_preset,
+            "source_duration_seconds": round(source_details["duration"], 3),
             "duration_seconds": round(details["duration"], 3), "language": language,
+            "social_cut": social_cut_manifest,
             "model": model, "vision_model": vision_model,
             "visual_analysis": visual_analysis.to_dict(),
             "whisper_model": whisper_model, "title": plan.title,
@@ -1134,7 +1575,9 @@ def process_r2_clip(
         )
         return {
             "source_key": clip_key, "output_key": output_key, "manifest_key": manifest_key,
-            "title": plan.title, "broll_count": len(plan.broll_cues),
+            "title": plan.title, "edit_preset": edit_preset,
+            "social_cut": social_cut_manifest,
+            "broll_count": len(plan.broll_cues),
             "punch_in_count": len(plan.punch_ins), "callout_count": len(plan.callouts),
             "graphic_count": len(plan.graphic_cues),
             "content_type": plan.editorial_profile.content_type,
