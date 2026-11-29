@@ -408,6 +408,7 @@ def detect_primary_content_band(
     if not capture.isOpened():
         raise RuntimeError(f"OpenCV could not open video: {video_path}")
     profiles = []
+    source_frame_height = 0
     try:
         for timestamp in np.linspace(duration * 0.10, duration * 0.90, sample_count):
             capture.set(cv2.CAP_PROP_POS_MSEC, float(timestamp) * 1000)
@@ -415,6 +416,7 @@ def detect_primary_content_band(
             if not ok or frame is None:
                 continue
             original_height, original_width = frame.shape[:2]
+            source_frame_height = original_height
             if original_height <= 0 or original_width <= 0:
                 continue
             target_height = max(1, round(original_height * analysis_width / original_width))
@@ -492,8 +494,7 @@ def detect_primary_content_band(
         return None
 
     # Convert the analysis coordinates back to source-video pixels.
-    source_height = int(round(height * 1.0))
-    scale = source_height / float(height)
+    scale = source_frame_height / float(height)
     source_top = max(0, round(top * scale))
     source_band_height = max(2, round((bottom - top) * scale))
     return source_top, source_band_height
