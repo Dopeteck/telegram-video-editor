@@ -1390,8 +1390,17 @@ def process_r2_clip(
         if edit_preset == "social_shortform":
             if not transcript:
                 raise RuntimeError("Tight social cut needs spoken dialogue; no usable speech was detected.")
+            if language and str(language).lower().split("-")[0] != "en":
+                raise RuntimeError(
+                    f"Tight social cut currently burns captions in the source language ({language}); "
+                    "this preset requires English source speech for English captions."
+                )
             social_cut = create_social_cut_plan(
                 transcript, source_details["duration"], model=model, ollama_url=ollama_url,
+            )
+            filler_words_removed_count = sum(
+                1 for segment in transcript for word in segment.words if _is_filler_word(word.text)
+                and social_cut.start <= word.start and word.end <= social_cut.end
             )
             speech_ranges = build_speech_edit_ranges(
                 transcript, social_cut.start, social_cut.end,
@@ -1456,9 +1465,7 @@ def process_r2_clip(
                 ],
                 "long_pauses_compacted": tightening_applied,
                 "obvious_fillers_removed": fillers_removed,
-                "fillers_removed_count": sum(
-                    1 for segment in transcript for word in segment.words if _is_filler_word(word.text)
-                ) if not fillers_removed else None,
+                "fillers_removed_count": filler_words_removed_count if fillers_removed else 0,
                 "visual_policy": "original source footage only; no B-roll, generated footage, logos, or watermark",
             }
         else:
@@ -1500,18 +1507,21 @@ def process_r2_clip(
                 raise RuntimeError(f"Selected B-roll asset download was empty: {asset.asset_id}")
             broll_paths[asset.asset_id] = path
 
-        render_source = clip_path
+        if edit_preset == "social_shortform":
+            render_source = workdir / "input" / "social-shortform-source.mp4"
+        else:
+            render_source = clip_path
         portrait_reframe = {
             "applied": False, "reason": "standard treatment selected"
         }
         if plan.editorial_profile.visual_treatment == "podcast_monochrome":
             render_source, portrait_reframe = prepare_podcast_portrait(
-                clip_path, workdir / "input" / "podcast-monochrome-source.mp4",
+                render_source, workdir / "input" / "podcast-monochrome-source.mp4",
                 visual_analysis.faces, details["duration"],
             )
         if edit_preset == "social_shortform":
             add_captions = bool(transcript)
-            caption_decision = "forced_english_source_speech_captions_for_social_shortform"
+            caption_decision = "forced_english_captions_for_social_shortform"
         else:
             add_captions, caption_decision = resolve_caption_policy(
                 caption_mode, render_source, details["duration"],
