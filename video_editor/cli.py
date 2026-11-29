@@ -35,6 +35,7 @@ def main() -> None:
     process.add_argument("--whisper-model", default="small")
     process.add_argument("--caption-mode", choices=("auto", "preserve", "force"), default="auto")
     process.add_argument("--visual-treatment", choices=("auto", "standard", "podcast_monochrome"), default="auto")
+    process.add_argument("--edit-preset", choices=("standard", "social_shortform"), default="standard")
     process.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     args = parser.parse_args()
 
@@ -46,6 +47,7 @@ def main() -> None:
                 whisper_model=args.whisper_model, ollama_url=args.ollama_url,
                 caption_mode=args.caption_mode, vision_model=args.vision_model,
                 visual_treatment=args.visual_treatment,
+                edit_preset=args.edit_preset,
             )
             _write_github_outputs(result)
         except Exception as exc:
