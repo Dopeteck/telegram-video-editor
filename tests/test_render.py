@@ -171,3 +171,29 @@ def test_podcast_caption_style_uses_uppercase_phrase_beats_without_karaoke(tmp_p
     assert r"\an5\pos(360,512)" in dialogue[0]
     assert r"\kf" not in content
     assert "Liberation Sans Narrow" in content
+
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
+def test_podcast_portrait_reframe_detects_real_band_and_renders_9x16(tmp_path):
+    from video_editor.engine import prepare_podcast_portrait
+
+    source = tmp_path / "embedded-landscape.mp4"
+    output = tmp_path / "podcast-portrait.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=2",
+            "-vf", "pad=360:640:0:220:color=black",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    rendered, manifest = prepare_podcast_portrait(source, output, [], 2.0)
+    assert rendered == output
+    assert manifest["applied"] is True
+    details = probe_video(output)
+    assert details["width"] == 720
+    assert details["height"] == 1280
+    assert 1.9 <= details["duration"] <= 2.1
