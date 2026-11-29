@@ -577,6 +577,8 @@ def build_speech_edit_ranges(
 
     for word in words:
         if remove_fillers and _is_filler_word(word.text):
+            if group_start is not None and previous_kept is not None:
+                group_end = min(group_end or previous_kept.end, previous_kept.end + 0.025)
             flush()
             continue
 
