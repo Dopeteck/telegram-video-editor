@@ -869,7 +869,15 @@ def prepare_podcast_portrait(
             "face_observations_used": len(faces or ()),
         }
 
-    x_expression = build_face_crop_x_expression(faces or (), width, crop_width)
+    usable_faces = tuple(faces or ())
+    if band is not None:
+        band_top = band_y / max(1, height)
+        band_bottom = (band_y + crop_height) / max(1, height)
+        usable_faces = tuple(
+            face for face in usable_faces
+            if band_top - 0.04 <= face.y <= band_bottom + 0.04
+        )
+    x_expression = build_face_crop_x_expression(usable_faces, width, crop_width)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     video_filter = (
         f"crop={crop_width}:{crop_height}:x='{x_expression}':y={band_y},"
@@ -900,7 +908,7 @@ def prepare_podcast_portrait(
         "crop_height": crop_height,
         "output_width": 720,
         "output_height": 1280,
-        "face_observations_used": len(faces or ()),
+        "face_observations_used": len(usable_faces),
         "speaker_tracking": "piecewise face-centred crop",
     }
 
