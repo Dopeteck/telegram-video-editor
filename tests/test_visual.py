@@ -2,6 +2,8 @@ import json
 
 from video_editor.editorial import PunchInCue
 from video_editor.visual import (
+    build_face_crop_x_expression,
+    detect_primary_content_band,
     FaceObservation,
     VisualAnalysis,
     apply_face_focus,
@@ -258,3 +260,52 @@ def test_vision_batch_failure_preserves_successful_descriptions(monkeypatch):
     assert len(warnings) == 1
     assert "Vision batch 1" in warnings[0]
     assert "synthetic vision timeout" in warnings[0]
+
+
+
+def test_face_crop_expression_switches_between_persistent_speaker_positions():
+    observations = [
+        FaceObservation(0.0, 0.55, 0.40, 0.12, 0.18),
+        FaceObservation(1.0, 0.54, 0.40, 0.12, 0.18),
+        FaceObservation(2.0, 0.56, 0.40, 0.12, 0.18),
+        FaceObservation(10.0, 0.34, 0.40, 0.12, 0.18),
+        FaceObservation(11.0, 0.35, 0.40, 0.12, 0.18),
+        FaceObservation(12.0, 0.34, 0.40, 0.12, 0.18),
+        FaceObservation(20.0, 0.55, 0.40, 0.12, 0.18),
+        FaceObservation(21.0, 0.56, 0.40, 0.12, 0.18),
+        FaceObservation(22.0, 0.55, 0.40, 0.12, 0.18),
+    ]
+    expression = build_face_crop_x_expression(observations, 1080, 320)
+    assert expression.count("if(lt(t") == 2
+    assert r"\," in expression
+    assert "434" in expression
+    assert "212" in expression
+
+
+def test_detect_primary_content_band_finds_sharp_foreground_not_blurred_padding(tmp_path):
+    import cv2
+    import numpy as np
+
+    video = tmp_path / "letterboxed.mp4"
+    height, width = 568, 320
+    rng = np.random.default_rng(4)
+    noise = rng.integers(0, 80, size=(height, width, 3), dtype=np.uint8)
+    background = cv2.GaussianBlur(noise, (0, 0), sigmaX=18)
+    yy, xx = np.indices((180, width))
+    checker = ((xx // 4 + yy // 4) % 2 * 210 + 20).astype(np.uint8)
+    checker = cv2.cvtColor(checker, cv2.COLOR_GRAY2BGR)
+    writer = cv2.VideoWriter(
+        str(video), cv2.VideoWriter_fourcc(*"mp4v"), 5, (width, height)
+    )
+    assert writer.isOpened()
+    for _ in range(10):
+        frame = background.copy()
+        frame[194:374] = checker
+        writer.write(frame)
+    writer.release()
+
+    band = detect_primary_content_band(video, 2.0)
+    assert band is not None
+    top, band_height = band
+    assert 190 <= top <= 225
+    assert 145 <= band_height <= 185

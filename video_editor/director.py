@@ -16,6 +16,7 @@ CONTENT_TYPES = {
 }
 VISUAL_MODES = {"impact", "instructional", "editorial", "cinematic", "minimal"}
 ENERGY_LEVELS = {"low", "medium", "high"}
+VISUAL_TREATMENTS = {"standard", "podcast_monochrome"}
 GRAPHIC_KINDS = {"impact", "stat", "quote", "step"}
 
 # The profile determines a visual language; the graphic cue determines what
@@ -26,6 +27,7 @@ class EditorialProfile:
     visual_mode: str = "minimal"
     energy: str = "medium"
     rationale: str = ""
+    visual_treatment: str = "standard"
 
     def to_dict(self) -> dict[str, str]:
         return asdict(self)
@@ -90,6 +92,7 @@ def validate_editorial_direction(
     content_type = str(raw.get("content_type") or "other").strip().lower()
     visual_mode = str(raw.get("visual_mode") or "minimal").strip().lower()
     energy = str(raw.get("energy") or "medium").strip().lower()
+    visual_treatment = str(raw.get("visual_treatment") or "standard").strip().lower()
     if content_type not in CONTENT_TYPES:
         rejected.append(f"editorial profile: unsupported content_type '{content_type}'")
         content_type = "other"
@@ -99,11 +102,15 @@ def validate_editorial_direction(
     if energy not in ENERGY_LEVELS:
         rejected.append(f"editorial profile: unsupported energy '{energy}'")
         energy = "medium"
+    if visual_treatment not in VISUAL_TREATMENTS:
+        rejected.append(f"editorial profile: unsupported visual_treatment '{visual_treatment}'")
+        visual_treatment = "standard"
     profile = EditorialProfile(
         content_type=content_type,
         visual_mode=visual_mode,
         energy=energy,
         rationale=_clean(raw.get("rationale"), 240),
+        visual_treatment=visual_treatment,
     )
 
     if not isinstance(graphic_rows, list):

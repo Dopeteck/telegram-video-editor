@@ -383,6 +383,170 @@ def describe_frames_with_ollama(
     return tuple(insights)
 
 
+
+def detect_primary_content_band(
+    video_path: Path,
+    duration: float,
+    *,
+    sample_count: int = 7,
+    analysis_width: int = 360,
+) -> tuple[int, int] | None:
+    """Detect a sharp landscape-video band embedded in a blurred portrait canvas.
+
+    Returns the trimmed (top, height) of the real foreground footage, not the
+    blurred duplicate background. Native portrait clips return None.
+    """
+    if duration <= 0 or sample_count < 3:
+        return None
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        raise RuntimeError("OpenCV and NumPy are required for content-band detection.") from exc
+
+    capture = cv2.VideoCapture(str(video_path))
+    if not capture.isOpened():
+        raise RuntimeError(f"OpenCV could not open video: {video_path}")
+    profiles = []
+    source_frame_height = 0
+    try:
+        for timestamp in np.linspace(duration * 0.10, duration * 0.90, sample_count):
+            capture.set(cv2.CAP_PROP_POS_MSEC, float(timestamp) * 1000)
+            ok, frame = capture.read()
+            if not ok or frame is None:
+                continue
+            original_height, original_width = frame.shape[:2]
+            source_frame_height = original_height
+            if original_height <= 0 or original_width <= 0:
+                continue
+            target_height = max(1, round(original_height * analysis_width / original_width))
+            small = cv2.resize(
+                frame, (analysis_width, target_height), interpolation=cv2.INTER_AREA
+            )
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            energy = np.abs(cv2.Laplacian(gray, cv2.CV_32F, ksize=3))
+            # Ignore the sides where watermarks and portrait-layout decoration
+            # can create false horizontal edges.
+            left = int(analysis_width * 0.06)
+            right = max(left + 1, int(analysis_width * 0.94))
+            profiles.append(energy[:, left:right].mean(axis=1))
+    finally:
+        capture.release()
+
+    if len(profiles) < 3:
+        return None
+    row_profile = np.median(np.stack(profiles, axis=0), axis=0)
+    height = int(row_profile.shape[0])
+    if height < 100:
+        return None
+    smooth = np.convolve(row_profile, np.ones(9, dtype=np.float32) / 9.0, mode="same")
+    upper = smooth[int(height * 0.06):int(height * 0.16)]
+    lower = smooth[int(height * 0.82):int(height * 0.94)]
+    if not len(upper) or not len(lower):
+        return None
+    baseline = float(np.median(np.concatenate([upper, lower])))
+    search_start = int(height * 0.16)
+    search_end = int(height * 0.78)
+    search = smooth[search_start:search_end]
+    if not len(search):
+        return None
+    peak = float(np.percentile(search, 95))
+    if peak < max(8.0, baseline * 2.2):
+        return None
+    threshold = baseline + max(4.0, (peak - baseline) * 0.15)
+    active = smooth >= threshold
+
+    # Bridge tiny holes caused by faces, subtitles or compression blocks.
+    for index in range(2, height - 2):
+        if active[index - 1] and active[index + 1]:
+            active[index] = True
+    search_active = active[search_start:search_end]
+    spans: list[tuple[int, int]] = []
+    start = None
+    for offset, is_active in enumerate(search_active):
+        y = search_start + offset
+        if is_active and start is None:
+            start = y
+        elif not is_active and start is not None:
+            spans.append((start, y))
+            start = None
+    if start is not None:
+        spans.append((start, search_end))
+    candidates = [
+        (top, bottom)
+        for top, bottom in spans
+        if height * 0.12 <= bottom - top <= height * 0.50
+    ]
+    if not candidates:
+        return None
+
+    top, bottom = max(
+        candidates,
+        key=lambda span: float(np.mean(smooth[span[0]:span[1]])) * (span[1] - span[0]),
+    )
+    band_energy = float(np.median(smooth[top:bottom]))
+    if band_energy < max(7.0, baseline * 2.0):
+        return None
+    padding = max(2, round((bottom - top) * 0.06))
+    top = max(0, top + padding)
+    bottom = min(height, bottom - padding)
+    if bottom - top < height * 0.10:
+        return None
+
+    # Convert the analysis coordinates back to source-video pixels.
+    scale = source_frame_height / float(height)
+    source_top = max(0, round(top * scale))
+    source_band_height = max(2, round((bottom - top) * scale))
+    return source_top, source_band_height
+
+
+def build_face_crop_x_expression(
+    observations: Sequence[FaceObservation],
+    frame_width: int,
+    crop_width: int,
+    *,
+    min_shift: float = 0.10,
+) -> str:
+    """Build a stable, piecewise crop position that follows real speaker changes."""
+    max_left = max(0, frame_width - crop_width)
+    if max_left == 0 or not observations:
+        return str(max_left // 2)
+
+    ordered = sorted(
+        (item for item in observations if 0.0 <= item.x <= 1.0),
+        key=lambda item: item.timestamp,
+    )
+    if not ordered:
+        return str(max_left // 2)
+
+    positions = [
+        max(0, min(max_left, round(item.x * frame_width - crop_width / 2)))
+        for item in ordered
+    ]
+    states: list[tuple[float, int]] = [(ordered[0].timestamp, positions[0])]
+    current = positions[0]
+    index = 1
+    while index < len(ordered) - 1:
+        candidate = int(round((positions[index] + positions[index + 1]) / 2))
+        stable = abs(positions[index + 1] - positions[index]) / max(1, frame_width) <= 0.09
+        changed = abs(candidate - current) / max(1, frame_width) >= min_shift
+        if stable and changed:
+            switch_at = (float(ordered[index - 1].timestamp) + float(ordered[index].timestamp)) / 2
+            states.append((switch_at, candidate))
+            current = candidate
+            index += 2
+        else:
+            index += 1
+
+    expression = str(states[-1][1])
+    for state_index in range(len(states) - 1, 0, -1):
+        switch_at = states[state_index][0]
+        previous_position = states[state_index - 1][1]
+        expression = (
+            f"if(lt(t\\,{switch_at:.3f})\\,{previous_position}\\,{expression})"
+        )
+    return expression
+
 def face_focus_at(
     observations: Sequence[FaceObservation],
     timestamp: float,
