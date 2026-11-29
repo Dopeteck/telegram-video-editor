@@ -621,7 +621,7 @@ def write_ass_captions(
             lines.append(
                 f"Dialogue: 0,{_ass_timestamp(segment.start)},{_ass_timestamp(segment.end)},Default,,0,0,0,,{position}{wrapped}"
             )
-    destination.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 
