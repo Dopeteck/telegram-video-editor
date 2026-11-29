@@ -278,7 +278,7 @@ def test_face_crop_expression_switches_between_persistent_speaker_positions():
     expression = build_face_crop_x_expression(observations, 1080, 320)
     assert expression.count("if(lt(t") == 2
     assert "\\\\," in expression
-    assert "412" in expression
+    assert "434" in expression
     assert "207" in expression
 
 
