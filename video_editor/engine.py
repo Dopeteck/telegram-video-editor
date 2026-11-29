@@ -11,7 +11,7 @@ import tempfile
 import textwrap
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -22,7 +22,10 @@ from .editorial import (
     detect_burned_in_captions,
     validate_editorial_cues,
 )
-from .visual import analyze_video, apply_face_focus
+from .visual import (
+    analyze_video, apply_face_focus, build_face_crop_x_expression,
+    detect_primary_content_band,
+)
 from .director import EditorialProfile, GraphicCue, validate_editorial_direction
 
 SUPPORTED_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}
@@ -37,7 +40,8 @@ Return JSON only:
     "content_type": "gaming|sports|tutorial|education|business|news|interview|vlog|travel|music|product|entertainment|documentary|other",
     "visual_mode": "impact|instructional|editorial|cinematic|minimal",
     "energy": "low|medium|high",
-    "rationale": "brief reason for this creative direction"
+    "rationale": "brief reason for this creative direction",
+    "visual_treatment": "standard|podcast_monochrome"
   },
   "graphic_cues": [
     {"start": 12.0, "end": 15.0, "kind": "impact|stat|quote|step", "headline": "exact spoken phrase", "detail": "optional exact spoken phrase", "reason": "what this graphic helps viewers understand"}
@@ -55,7 +59,7 @@ Return JSON only:
 Rules:
 - B-roll: use only supplied catalogue IDs; never invent an asset. At most 2 cues, 2–8 seconds each, non-overlapping. Each cue MUST include an exact, contiguous transcript quote in "evidence". The quote must be spoken during that cue. Only select an asset when at least two distinctive words/concepts in the evidence also appear in its description or tags (or one highly distinctive 8+ character term). If the available footage does not clearly match, return no B-roll cue. Never use a merely mood-adjacent or generic shot.
 - Punch-ins: at most ONE subtle emphasis punch-in in the entire clip, 2–6 seconds, zoom 1.05–1.10. Prefer no punch-in over a decorative zoom. Do not use zooms to fill gaps or simulate camera movement.
-- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode and an energy level. Do not call every clip a podcast; use "other" when uncertain. The profile changes the graphic design language.
+- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode, an energy level, and a visual_treatment. Use podcast_monochrome ONLY for real podcast/interview footage with a visible speaking person and a viable portrait reframe; otherwise use standard. Podcast monochrome means a full-frame vertical speaker crop, grayscale with restrained contrast, compact uppercase outlined phrase captions, and minimal overlays. Do not propose B-roll, callouts, cards, or decorative graphics for this treatment.
 - Graphic cues: choose at most 3 moments that genuinely benefit from a designed motion-graphic treatment. Each is 1.6–4.5 seconds, non-overlapping, and has a kind of impact, stat, quote, or step. The headline MUST be an exact contiguous phrase spoken during that exact time window. Optional detail must also be an exact spoken phrase at that time. A stat headline must contain a number or symbol that was actually spoken. Never invent statistics, labels presented as facts, or explanations. Use no graphic when the footage already communicates clearly.
 - Callouts: legacy simple emphasis only; choose at most 2, exact transcript phrases, 1.5–5 seconds. Do not duplicate a graphic cue or place one over a graphic cue.
 - Graphic cards are not subtitles. Keep the important subject visible and avoid covering source captions.
@@ -539,16 +543,43 @@ def _render_karaoke_words(words: list[TranscriptWord], max_chars: int) -> str:
     return "".join(rendered)
 
 
-def write_ass_captions(transcript: list[TranscriptSegment], destination: Path, width: int, height: int) -> None:
-    font_size = max(34, min(64, int(height * 0.032)))
-    margin_h = max(48, int(width * 0.075))
-    margin_v = max(96, int(height * 0.13))
-    max_chars = max(16, int((width - 2 * margin_h) / (font_size * 0.52)))
+def write_ass_captions(
+    transcript: list[TranscriptSegment],
+    destination: Path,
+    width: int,
+    height: int,
+    *,
+    style: str = "karaoke",
+) -> None:
+    """Write either the existing word-highlight captions or compact podcast phrases."""
+    if style not in {"karaoke", "podcast"}:
+        raise ValueError("caption style must be 'karaoke' or 'podcast'.")
+    if style == "podcast":
+        font_size = max(22, min(42, int(height * 0.022)))
+        margin_h = max(24, int(width * 0.06))
+        margin_v = 0
+        max_chars = max(16, int((width - 2 * margin_h) / (font_size * 0.56)))
+        style_line = (
+            f"Style: Default,Liberation Sans Narrow,{font_size},&H00FFFFFF,&H00FFFFFF,"
+            f"&H00000000,&H00000000,-1,0,1,2,1,5,{margin_h},{margin_h},{margin_v},1"
+        )
+        position = f"{{\\an5\\pos({width // 2},{round(height * 0.40)})}}"
+    else:
+        font_size = max(34, min(64, int(height * 0.032)))
+        margin_h = max(48, int(width * 0.075))
+        margin_v = max(96, int(height * 0.13))
+        max_chars = max(16, int((width - 2 * margin_h) / (font_size * 0.52)))
+        style_line = (
+            f"Style: Default,Liberation Sans,{font_size},&H00FFFFFF,&H0000FFFF,"
+            f"&H00000000,&H80000000,-1,0,1,3,1,2,{margin_h},{margin_h},{margin_v},1"
+        )
+        position = ""
+
     lines = [
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}", "WrapStyle: 0", "",
         "[V4+ Styles]",
         "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding",
-        f"Style: Default,Liberation Sans,{font_size},&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,1,3,1,2,{margin_h},{margin_h},{margin_v},1",
+        style_line,
         "", "[Events]", "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text",
     ]
     for segment in transcript:
@@ -559,28 +590,39 @@ def write_ass_captions(transcript: list[TranscriptSegment], destination: Path, w
             if word.end > word.start and word.start >= segment.start - 0.05 and word.end <= segment.end + 0.05
         ]
         if timed_words:
-            for chunk in _caption_word_chunks(timed_words, max_chars=max_chars):
+            chunks = (
+                _caption_word_chunks(timed_words, max_chars=max_chars, max_words=4, max_duration=2.2)
+                if style == "podcast"
+                else _caption_word_chunks(timed_words, max_chars=max_chars)
+            )
+            for chunk in chunks:
                 start = max(segment.start, chunk[0].start)
                 end = min(segment.end, chunk[-1].end)
                 if end <= start:
                     continue
-                caption = _render_karaoke_words(chunk, max_chars)
+                if style == "podcast":
+                    caption = " ".join(_clean_caption_word(word.text) for word in chunk).upper()
+                else:
+                    caption = _render_karaoke_words(chunk, max_chars)
                 if caption:
                     lines.append(
-                        f"Dialogue: 0,{_ass_timestamp(start)},{_ass_timestamp(end)},Default,,0,0,0,,{caption}"
+                        f"Dialogue: 0,{_ass_timestamp(start)},{_ass_timestamp(end)},Default,,0,0,0,,{position}{caption}"
                     )
             continue
 
         # Compatibility fallback for transcripts created without word timestamps.
-        caption = str(segment.text).replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ").replace("\r", " ")
+        caption = str(segment.text).replace("\\\\", "").replace("{", "(").replace("}", ")").replace("\\n", " ").replace("\\r", " ")
+        if style == "podcast":
+            caption = caption.upper()
         if caption:
             wrapped = textwrap.fill(
                 caption, width=max_chars, break_long_words=True, break_on_hyphens=False
-            ).replace("\n", r"\N")
+            ).replace("\\n", r"\\N")
             lines.append(
-                f"Dialogue: 0,{_ass_timestamp(segment.start)},{_ass_timestamp(segment.end)},Default,,0,0,0,,{wrapped}"
+                f"Dialogue: 0,{_ass_timestamp(segment.start)},{_ass_timestamp(segment.end)},Default,,0,0,0,,{position}{wrapped}"
             )
-    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    destination.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+
 
 
 def _escape_drawtext(value: str) -> str:
@@ -601,12 +643,19 @@ def build_filter_complex(
     graphic_cues: list[GraphicCue] | None = None,
     editorial_profile: EditorialProfile | None = None,
 ) -> str:
-    filters = ["[0:v]format=yuv420p[base0]"]
+    profile = editorial_profile or EditorialProfile()
+    podcast_style = profile.visual_treatment == "podcast_monochrome"
+    active_cues = [] if podcast_style else cues
+    active_punch_ins = [] if podcast_style else (punch_ins or [])
+    active_callouts = [] if podcast_style else (callouts or [])
+    active_graphics = [] if podcast_style else (graphic_cues or [])
+    treatment_filter = "eq=saturation=0:contrast=1.08," if podcast_style else ""
+    filters = [f"[0:v]{treatment_filter}format=yuv420p[base0]"]
     current = "base0"
 
     # Emphasis zooms affect the speaker footage first. Full-frame B-roll is
     # composited afterwards so a punch-in never accidentally zooms a cutaway.
-    for index, cue in enumerate(punch_ins or [], start=1):
+    for index, cue in enumerate(active_punch_ins, start=1):
         start, end = f"{cue.start:.3f}", f"{cue.end:.3f}"
         zoom_width = math.ceil(width * cue.zoom / 2) * 2
         zoom_height = math.ceil(height * cue.zoom / 2) * 2
@@ -631,7 +680,7 @@ def build_filter_complex(
     # Preserve the complete B-roll frame. Landscape/portrait mismatches use a
     # blurred, darkened fill behind a contain-scaled foreground instead of
     # enlarging and cropping away the actual subject.
-    for index, cue in enumerate(cues, start=1):
+    for index, cue in enumerate(active_cues, start=1):
         start, end = f"{cue.start:.3f}", f"{cue.end:.3f}"
         duration = f"{cue.end - cue.start:.3f}"
         bg_source, fg_source = f"brbgsrc{index}", f"brfgsrc{index}"
@@ -660,7 +709,7 @@ def build_filter_complex(
         )
         current = output_label
 
-    for index, cue in enumerate(callouts or [], start=1):
+    for index, cue in enumerate(active_callouts, start=1):
         safe_font_size = max(
             22, min(48, int(height * 0.026),
                     int((width * 0.82) / (max(1, len(cue.text)) * 0.58)))
@@ -678,7 +727,6 @@ def build_filter_complex(
 
     # Adaptive graphic treatments are selected from the clip's editorial
     # profile and the planner's transcript-grounded moments.
-    profile = editorial_profile or EditorialProfile()
     theme_by_content = {
         "gaming": "0xFFD84A", "sports": "0xFFD84A",
         "tutorial": "0x58D7F5", "education": "0x58D7F5",
@@ -689,7 +737,7 @@ def build_filter_complex(
     }
     accent = theme_by_content.get(profile.content_type, "0xF1F1F1")
     mode = profile.visual_mode
-    for index, cue in enumerate(graphic_cues or [], start=1):
+    for index, cue in enumerate(active_graphics, start=1):
         if mode == "instructional":
             panel_x, panel_y, panel_w = int(width * 0.055), int(height * 0.115), int(width * 0.89)
             text_x, align = int(width * 0.105), "left"
@@ -787,6 +835,76 @@ def build_filter_complex(
         filters.append(f"[{current}]null[vout]")
     return ";".join(filters)
 
+
+def prepare_podcast_portrait(
+    input_path: Path,
+    output_path: Path,
+    faces,
+    duration: float,
+) -> tuple[Path, dict[str, Any]]:
+    """Crop a podcast speaker from a landscape band into a clean 9:16 frame."""
+    details = probe_video(input_path)
+    width, height = details["width"], details["height"]
+    band = detect_primary_content_band(input_path, duration)
+    if band is not None:
+        band_y, crop_height = band
+        reason = "detected sharp foreground video band inside a portrait canvas"
+    elif width / max(1, height) >= 1.05:
+        band_y, crop_height = 0, height
+        reason = "portrait crop from a landscape interview source"
+    else:
+        return input_path, {
+            "applied": False,
+            "reason": "source is already portrait and no inset landscape band was detected",
+            "face_observations_used": len(faces or ()),
+        }
+
+    crop_height = min(height - band_y, max(2, crop_height))
+    crop_width = min(width, int(round(crop_height * 9 / 16)))
+    crop_width -= crop_width % 2
+    crop_height -= crop_height % 2
+    if crop_width < 2 or crop_height < 2:
+        return input_path, {
+            "applied": False, "reason": "detected crop geometry was too small",
+            "face_observations_used": len(faces or ()),
+        }
+
+    x_expression = build_face_crop_x_expression(faces or (), width, crop_width)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    video_filter = (
+        f"crop={crop_width}:{crop_height}:x='{x_expression}':y={band_y},"
+        "scale=720:1280:flags=lanczos,setsar=1"
+    )
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(input_path),
+        "-vf", video_filter,
+        "-map", "0:v:0", "-map", "0:a?",
+        "-t", f"{duration:.3f}",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
+        "-movflags", "+faststart", str(output_path),
+    ]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"Podcast portrait reframe failed: {(exc.stderr or '')[-1200:]}") from exc
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError("Podcast portrait reframe did not produce an output file.")
+    return output_path, {
+        "applied": True,
+        "reason": reason,
+        "source_band_y": band_y,
+        "source_band_height": crop_height,
+        "crop_width": crop_width,
+        "crop_height": crop_height,
+        "output_width": 720,
+        "output_height": 1280,
+        "face_observations_used": len(faces or ()),
+        "speaker_tracking": "piecewise face-centred crop",
+    }
+
+
 def render_video(
     input_path: Path,
     broll_paths: dict[str, Path],
@@ -805,7 +923,15 @@ def render_video(
         raise ValueError("Input clip duration could not be determined.")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if add_captions:
-        write_ass_captions(transcript, output_path.parent / "captions.ass", details["width"], details["height"])
+        caption_style = (
+            "podcast"
+            if editorial_profile and editorial_profile.visual_treatment == "podcast_monochrome"
+            else "karaoke"
+        )
+        write_ass_captions(
+            transcript, output_path.parent / "captions.ass",
+            details["width"], details["height"], style=caption_style,
+        )
 
     selected_cues, selected_paths = [], []
     for cue in cues:
@@ -872,6 +998,7 @@ def process_r2_clip(
     ollama_url: str = "http://127.0.0.1:11434",
     caption_mode: str = "auto",
     vision_model: str = "qwen3-vl:2b",
+    visual_treatment: str = "auto",
 ) -> dict[str, Any]:
     clip_key = clip_key.strip()
     if not clip_key or clip_key.startswith("/") or ".." in clip_key.split("/"):
@@ -888,6 +1015,8 @@ def process_r2_clip(
         raise ValueError("Output prefix is fixed to edited/ to protect original clip objects.")
     if caption_mode not in {"auto", "preserve", "force"}:
         raise ValueError("caption_mode must be one of: auto, preserve, force.")
+    if visual_treatment not in {"auto", "standard", "podcast_monochrome"}:
+        raise ValueError("visual_treatment must be auto, standard, or podcast_monochrome.")
 
     bucket = os.environ.get("R2_BUCKET", "telegram-video-clipper-uploads").strip()
     client = create_r2_client()
@@ -912,12 +1041,24 @@ def process_r2_clip(
             transcript, details["duration"], assets, model=model, ollama_url=ollama_url,
             visual_context=visual_analysis.planner_context(),
         )
-        plan = EditPlan(
-            plan.title, plan.broll_cues,
-            apply_face_focus(plan.punch_ins, visual_analysis.faces),
-            plan.callouts, plan.rejected_cues,
-            plan.editorial_profile, plan.graphic_cues,
-        )
+        if visual_treatment != "auto":
+            plan = replace(
+                plan,
+                editorial_profile=replace(
+                    plan.editorial_profile, visual_treatment=visual_treatment
+                ),
+            )
+        if plan.editorial_profile.visual_treatment == "podcast_monochrome":
+            # The reference style relies on shot framing and compact captions,
+            # not extra cutaways or the general-purpose graphic system.
+            plan = replace(
+                plan, broll_cues=(), punch_ins=(), callouts=(), graphic_cues=()
+            )
+        else:
+            plan = replace(
+                plan,
+                punch_ins=apply_face_focus(plan.punch_ins, visual_analysis.faces),
+            )
 
         broll_paths: dict[str, Path] = {}
         for cue in plan.broll_cues:
@@ -929,15 +1070,24 @@ def process_r2_clip(
                 raise RuntimeError(f"Selected B-roll asset download was empty: {asset.asset_id}")
             broll_paths[asset.asset_id] = path
 
+        render_source = clip_path
+        portrait_reframe = {
+            "applied": False, "reason": "standard treatment selected"
+        }
+        if plan.editorial_profile.visual_treatment == "podcast_monochrome":
+            render_source, portrait_reframe = prepare_podcast_portrait(
+                clip_path, workdir / "input" / "podcast-monochrome-source.mp4",
+                visual_analysis.faces, details["duration"],
+            )
         add_captions, caption_decision = resolve_caption_policy(
-            caption_mode, clip_path, details["duration"],
+            caption_mode, render_source, details["duration"],
             has_transcript=bool(transcript),
         )
         output_name = f"{clip_path.stem}.edited.mp4"
         output_path = workdir / "output" / output_name
         output_path.parent.mkdir(parents=True, exist_ok=True)
         render_video(
-            clip_path, broll_paths, list(plan.broll_cues), transcript, output_path,
+            render_source, broll_paths, list(plan.broll_cues), transcript, output_path,
             punch_ins=list(plan.punch_ins), callouts=list(plan.callouts),
             add_captions=add_captions, graphic_cues=list(plan.graphic_cues),
             editorial_profile=plan.editorial_profile,
@@ -953,6 +1103,7 @@ def process_r2_clip(
             "visual_analysis": visual_analysis.to_dict(),
             "whisper_model": whisper_model, "title": plan.title,
             "editorial_profile": plan.editorial_profile.to_dict(),
+            "portrait_reframe": portrait_reframe,
             "graphic_cues": [cue.to_dict() for cue in plan.graphic_cues],
             "caption_mode": caption_mode, "caption_decision": caption_decision,
             "broll_cues": [asdict(cue) for cue in plan.broll_cues],
@@ -979,6 +1130,8 @@ def process_r2_clip(
             "punch_in_count": len(plan.punch_ins), "callout_count": len(plan.callouts),
             "graphic_count": len(plan.graphic_cues),
             "content_type": plan.editorial_profile.content_type,
+            "visual_treatment": plan.editorial_profile.visual_treatment,
+            "portrait_reframe": portrait_reframe,
             "visual_mode": plan.editorial_profile.visual_mode,
             "caption_decision": caption_decision,
             "visual_status": visual_analysis.vision_status,
