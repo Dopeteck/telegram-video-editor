@@ -228,3 +228,34 @@ def test_adaptive_graphic_filter_renders_with_ffmpeg(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert output.is_file() and output.stat().st_size > 0
+
+
+
+def test_editorial_profile_accepts_podcast_monochrome_treatment():
+    profile, graphics, rejected = validate_editorial_direction(
+        {
+            "content_type": "interview",
+            "visual_mode": "minimal",
+            "energy": "medium",
+            "visual_treatment": "podcast_monochrome",
+            "rationale": "A two-camera podcast conversation with visible speakers.",
+        },
+        [],
+        duration=30.0,
+        transcript_segments=_transcript(),
+    )
+    assert profile.content_type == "interview"
+    assert profile.visual_treatment == "podcast_monochrome"
+    assert graphics == ()
+    assert rejected == ()
+
+
+def test_editorial_profile_rejects_unknown_visual_treatment_to_standard():
+    profile, _, rejected = validate_editorial_direction(
+        {"content_type": "interview", "visual_treatment": "cinema_magic"},
+        [],
+        duration=30.0,
+        transcript_segments=_transcript(),
+    )
+    assert profile.visual_treatment == "standard"
+    assert any("unsupported visual_treatment" in item for item in rejected)
