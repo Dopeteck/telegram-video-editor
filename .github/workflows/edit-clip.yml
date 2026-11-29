@@ -39,6 +39,14 @@ on:
           - auto
           - standard
           - podcast_monochrome
+      edit_preset:
+        description: "Editing goal: preserve the clip or select a focused 35–60 second social cut"
+        required: false
+        default: "standard"
+        type: choice
+        options:
+          - standard
+          - social_shortform
 
 permissions:
   contents: read
@@ -168,6 +176,7 @@ jobs:
           WHISPER_MODEL: ${{ inputs.whisper_model }}
           CAPTION_MODE: ${{ inputs.caption_mode }}
           VISUAL_TREATMENT: ${{ inputs.visual_treatment }}
+          EDIT_PRESET: ${{ inputs.edit_preset }}
           JOB_ID: ${{ github.run_id }}
         run: |
           python -m video_editor process-r2 \
@@ -177,6 +186,7 @@ jobs:
             --whisper-model "$WHISPER_MODEL" \
             --caption-mode "$CAPTION_MODE" \
             --visual-treatment "$VISUAL_TREATMENT" \
+            --edit-preset "$EDIT_PRESET" \
             --model "$AI_MODEL" \
             --vision-model "$AI_VISION_MODEL" \
             --ollama-url "$OLLAMA_HOST"
