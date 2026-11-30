@@ -7,7 +7,9 @@ import pytest
 from video_editor.engine import (
     TranscriptSegment,
     TranscriptWord,
+    align_social_cut_to_sentence_boundaries,
     build_speech_edit_ranges,
+    correct_social_shortform_asr_phrases,
     create_social_cut_plan,
     probe_video,
     remap_transcript_to_edit_ranges,
@@ -54,6 +56,94 @@ def test_social_cut_validation_snaps_to_words_and_requires_a_grounded_opening_ho
     assert plan.hook_quote == "The like button changes"
 
 
+def test_social_cut_skips_an_incomplete_opening_and_trims_an_unfinished_ending():
+    words = [
+        TranscriptWord(0.00, 0.25, "on,"),
+        TranscriptWord(0.25, 0.50, "it's"),
+        TranscriptWord(0.50, 0.85, "really"),
+        TranscriptWord(0.85, 1.05, "what"),
+        TranscriptWord(1.05, 1.20, "it"),
+        TranscriptWord(1.20, 1.35, "is"),
+        TranscriptWord(1.35, 1.50, "up."),
+    ]
+    opening = "And then they also realize that the advertising model wanted certainty on behavior."
+    tokens = opening.split()
+    time = 1.55
+    for index, token in enumerate(tokens):
+        words.append(TranscriptWord(time, time + 0.28, token))
+        time += 0.30
+    # A long, continuous argument ending with a complete sentence.
+    fillers = [f"point{index}" for index in range(90)]
+    for token in fillers:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    closing = "force these companies to do good and do what's right."
+    for token in closing.split():
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    # The model's chosen cut includes the following unfinished clause.
+    words.extend([
+        TranscriptWord(time, time + 0.25, "then,"),
+        TranscriptWord(time + 0.27, time + 0.52, "then"),
+        TranscriptWord(time + 0.54, time + 0.78, "there's"),
+    ])
+    transcript = [TranscriptSegment(
+        0.0, time + 1.0,
+        "on it's really what it is up. " + opening + " " + " ".join(fillers) + " "
+        + closing + " then then there's",
+        tuple(words),
+    )]
+    plan = validate_social_cut_plan(
+        {
+            "start": 0.0,
+            "end": time + 0.75,
+            "hook_quote": "on it's really what it is",
+            "focus": "Advertising incentives and oversight",
+            "reason": "A complete argument with a finished conclusion.",
+            "content_type": "interview",
+        },
+        transcript,
+        source_duration=time + 1.0,
+    )
+    assert plan.start == pytest.approx(1.55)
+    assert plan.end == pytest.approx(words[-4].end)
+    assert plan.hook_quote.startswith("And then they also realize")
+    assert 35.0 <= plan.end - plan.start <= 60.0
+
+
+def test_social_shortform_asr_correction_repairs_clickbait_homophone_with_timing():
+    transcript = [TranscriptSegment(
+        4.0, 8.0, "They use click like headlines.",
+        (
+            TranscriptWord(4.0, 4.2, "They"),
+            TranscriptWord(4.2, 4.4, "use"),
+            TranscriptWord(4.5, 4.75, "click"),
+            TranscriptWord(4.76, 4.95, "like"),
+            TranscriptWord(4.96, 5.35, "headlines."),
+        ),
+    )]
+    corrected = correct_social_shortform_asr_phrases(transcript)
+    words = corrected[0].words
+    assert [word.text for word in words] == ["They", "use", "clickbait", "headlines."]
+    assert words[2].start == pytest.approx(4.5)
+    assert words[2].end == pytest.approx(4.95)
+    assert corrected[0].text == "They use clickbait headlines."
+
+
+def test_social_shortform_asr_correction_does_not_change_unrelated_click_like_words():
+    transcript = [TranscriptSegment(
+        0.0, 2.0, "Click and like the page.",
+        (
+            TranscriptWord(0.0, 0.2, "Click"),
+            TranscriptWord(0.25, 0.45, "and"),
+            TranscriptWord(0.5, 0.7, "like"),
+            TranscriptWord(0.75, 0.9, "the"),
+            TranscriptWord(1.0, 1.3, "page."),
+        ),
+    )]
+    assert correct_social_shortform_asr_phrases(transcript) == transcript
+
+
 def test_social_cut_validation_rejects_an_invented_hook():
     with pytest.raises(ValueError, match="exact transcript phrase"):
         validate_social_cut_plan(
@@ -88,7 +178,7 @@ def test_social_cut_validation_repairs_an_exact_but_late_hook_with_actual_openin
 
 
 def test_social_cut_validation_rejects_a_passage_outside_duration_limits():
-    with pytest.raises(ValueError, match="40–60 seconds"):
+    with pytest.raises(ValueError, match="35–60 seconds"):
         validate_social_cut_plan(
             {
                 "start": 0.0,
