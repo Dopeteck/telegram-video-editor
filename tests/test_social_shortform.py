@@ -68,6 +68,25 @@ def test_social_cut_validation_rejects_an_invented_hook():
         )
 
 
+def test_social_cut_validation_repairs_an_exact_but_late_hook_with_actual_opening_words():
+    transcript = _long_transcript()
+    plan = validate_social_cut_plan(
+        {
+            "start": 0.1,
+            "end": 48.8,
+            # This is genuine transcript text, but it occurs well after the
+            # selected cut begins. The editor should use the actual opening.
+            "hook_quote": "word20 word21 word22",
+            "focus": "How likes reinforce behaviour",
+            "reason": "One coherent argument.",
+            "content_type": "interview",
+        },
+        transcript,
+        source_duration=55.0,
+    )
+    assert plan.hook_quote == "The like button changes word4 word5"
+
+
 def test_social_cut_validation_rejects_a_passage_outside_duration_limits():
     with pytest.raises(ValueError, match="40–60 seconds"):
         validate_social_cut_plan(
