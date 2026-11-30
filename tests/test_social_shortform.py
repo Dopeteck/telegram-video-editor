@@ -29,6 +29,7 @@ def _long_transcript():
     for index in range(4, 48):
         start = 1.65 + (index - 3) * 1.0
         words.append(TranscriptWord(start, start + 0.55, f"word{index}"))
+    words[-1] = TranscriptWord(words[-1].start, words[-1].end, words[-1].text + ".")
     return [
         TranscriptSegment(
             0.0, 49.0, "The like button changes " + " ".join(w.text for w in words[4:]),
@@ -73,7 +74,7 @@ def test_social_cut_skips_an_incomplete_opening_and_trims_an_unfinished_ending()
         words.append(TranscriptWord(time, time + 0.28, token))
         time += 0.30
     # A long, continuous argument ending with a complete sentence.
-    fillers = [f"point{index}" for index in range(90)]
+    fillers = [f"point{index}" for index in range(120)]
     for token in fillers:
         words.append(TranscriptWord(time, time + 0.25, token))
         time += 0.27
