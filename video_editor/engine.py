@@ -489,7 +489,8 @@ def _word_ends_sentence(value: str) -> bool:
     token = str(value or "").strip()
     if not token or token.casefold() in _SENTENCE_ABBREVIATIONS:
         return False
-    return bool(_SENTENCE_END_RE.search(token))
+    stripped = token.rstrip("\\"'’”)}]")
+    return stripped.endswith((".", "!", "?", "…"))
 
 
 def _looks_like_sentence_opening(value: str) -> bool:
@@ -604,6 +605,10 @@ def validate_social_cut_plan(
     last_word = min(timed_words, key=lambda word: abs(word.end - end))
     if abs(first_word.start - start) > 3.0 or abs(last_word.end - end) > 3.0:
         raise ValueError("The proposed social cut does not align closely enough with spoken words.")
+    if last_word.end - first_word.start < minimum_seconds:
+        raise ValueError(
+            f"Chosen social cut must be {minimum_seconds:.0f}–{maximum_seconds:.0f} seconds before sentence-boundary alignment."
+        )
     start, end = align_social_cut_to_sentence_boundaries(
         transcript,
         first_word.start,
