@@ -474,7 +474,6 @@ def correct_social_shortform_asr_phrases(
     return corrected_segments
 
 
-_SENTENCE_END_RE = re.compile(r"""[.!?…]+["'’”)}\\]]*$""")
 _SENTENCE_START_WEAK_OPENERS = {
     "and", "but", "or", "so", "because", "although", "though", "if", "when",
     "while", "which", "that", "as", "on", "in", "at", "by", "for", "to",
@@ -489,7 +488,9 @@ def _word_ends_sentence(value: str) -> bool:
     token = str(value or "").strip()
     if not token or token.casefold() in _SENTENCE_ABBREVIATIONS:
         return False
-    stripped = token.rstrip("\\"'’”)}]")
+    stripped = token
+    while stripped.endswith(('"', "'", "’", "”", ")", "}", "]")):
+        stripped = stripped[:-1]
     return stripped.endswith((".", "!", "?", "…"))
 
 
