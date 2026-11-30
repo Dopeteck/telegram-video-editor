@@ -445,7 +445,34 @@ def validate_social_cut_plan(
         raise ValueError("The proposed opening hook is not an exact transcript phrase.")
     hook_start, hook_end = hook_window
     if hook_start < start - 0.35 or hook_end > start + 8.0:
-        raise ValueError("The proposed hook does not land near the beginning of the selected cut.")
+        # A common small-model failure is to quote a real sentence from later
+        # in the selected passage as the "opening" hook. Keep the selected
+        # passage, but replace that misplaced quote with the actual first
+        # spoken words. This is safe because the fallback is copied only from
+        # word-timed transcript tokens and is revalidated against their times.
+        opening_words = [
+            word for word in timed_words
+            if word.start >= start - 0.05 and word.start <= start + 8.0
+        ]
+        repaired_hook: tuple[str, tuple[float, float]] | None = None
+        for word_count in range(min(6, len(opening_words)), 1, -1):
+            candidate = " ".join(
+                str(word.text).strip() for word in opening_words[:word_count]
+                if str(word.text).strip()
+            )
+            candidate_window = _find_timed_phrase(candidate, transcript, near=start)
+            if (
+                candidate_window is not None
+                and candidate_window[0] >= start - 0.35
+                and candidate_window[1] <= start + 8.0
+            ):
+                repaired_hook = (candidate, candidate_window)
+                break
+        if repaired_hook is None:
+            raise ValueError(
+                "The selected cut has no recoverable spoken opening phrase in its first 8 seconds."
+            )
+        hook_quote, (hook_start, hook_end) = repaired_hook
 
     focus = re.sub(r"\s+", " ", str(payload.get("focus") or "")).strip()[:120]
     reason = re.sub(r"\s+", " ", str(payload.get("reason") or "")).strip()[:240]
