@@ -504,27 +504,71 @@ def _looks_like_sentence_opening(value: str) -> bool:
     return first_letter.isupper() and normalised not in _SENTENCE_START_WEAK_OPENERS
 
 
+def _transcript_sentence_end_indexes(segment: TranscriptSegment) -> set[int]:
+    """Map punctuation in Whisper's segment text back to word-timed transcript indices."""
+    words = list(segment.words or ())
+    if not words:
+        return set()
+
+    normalised_words = [_normalise_spoken_word(word.text) for word in words]
+    sentence_parts = re.findall(r"[^.!?…]+[.!?…]+|[^.!?…]+$", segment.text or "")
+    end_indexes: set[int] = set()
+    cursor = 0
+
+    for part in sentence_parts:
+        if not re.search(r"[.!?…]", part):
+            continue
+        phrase_tokens = [
+            _normalise_spoken_word(token)
+            for token in re.findall(r"[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)?", part)
+        ]
+        phrase_tokens = [token for token in phrase_tokens if token]
+        if not phrase_tokens:
+            continue
+
+        matched_end = None
+        # Prefer monotonic exact alignment. Whisper occasionally drops a
+        # punctuation mark from its word token while retaining it in segment.text.
+        for start_index in range(cursor, len(normalised_words) - len(phrase_tokens) + 1):
+            if normalised_words[start_index:start_index + len(phrase_tokens)] == phrase_tokens:
+                matched_end = start_index + len(phrase_tokens) - 1
+                cursor = matched_end + 1
+                break
+        if matched_end is not None:
+            end_indexes.add(matched_end)
+
+    # Preserve punctuation already attached to the word-level tokens.
+    end_indexes.update(
+        index for index, word in enumerate(words)
+        if _word_ends_sentence(word.text)
+    )
+    # The final word of a Whisper segment is also a known sentence boundary
+    # when segment-level text ends with terminal punctuation.
+    if _word_ends_sentence(segment.text):
+        end_indexes.add(len(words) - 1)
+    return end_indexes
+
+
 def align_social_cut_to_sentence_boundaries(
     transcript: list[TranscriptSegment],
     proposed_start: float,
     proposed_end: float,
     *,
-    max_adjustment_seconds: float = 8.0,
+    max_adjustment_seconds: float = 15.0,
     minimum_seconds: float = 35.0,
     maximum_seconds: float = 60.0,
 ) -> tuple[float, float]:
     """Move a proposed social cut to nearby complete spoken-sentence boundaries."""
     timed_rows: list[tuple[TranscriptWord, bool]] = []
     for segment in transcript:
-        segment_words = sorted(
-            (word for word in (segment.words or ()) if word.end > word.start),
-            key=lambda word: (word.start, word.end),
-        )
-        for index, word in enumerate(segment_words):
-            ends_sentence = _word_ends_sentence(word.text)
-            if index == len(segment_words) - 1 and _word_ends_sentence(segment.text):
-                ends_sentence = True
-            timed_rows.append((word, ends_sentence))
+        indexed_words = [
+            (index, word) for index, word in enumerate(segment.words or ())
+            if word.end > word.start
+        ]
+        indexed_words.sort(key=lambda row: (row[1].start, row[1].end))
+        sentence_end_indexes = _transcript_sentence_end_indexes(segment)
+        for original_index, word in indexed_words:
+            timed_rows.append((word, original_index in sentence_end_indexes))
     timed_rows.sort(key=lambda row: (row[0].start, row[0].end))
     if not timed_rows:
         raise ValueError("Sentence-safe social editing requires word-level timestamps.")
@@ -562,7 +606,7 @@ def align_social_cut_to_sentence_boundaries(
     if not valid_pairs:
         raise ValueError(
             "The selected social cut has no nearby complete-sentence opening and ending "
-            "within the 35–60 second target. Refusing to export a mid-sentence cut."
+            "within the 35–60 second target (searched ±15 seconds). Refusing to export a mid-sentence cut."
         )
     _, aligned_start, aligned_end = min(valid_pairs, key=lambda row: row[0])
     return round(aligned_start, 3), round(aligned_end, 3)
