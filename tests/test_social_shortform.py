@@ -112,6 +112,47 @@ def test_social_cut_skips_an_incomplete_opening_and_trims_an_unfinished_ending()
     assert 35.0 <= plan.end - plan.start <= 60.0
 
 
+def test_sentence_aligner_uses_segment_text_punctuation_when_word_tokens_omit_it():
+    words = [
+        TranscriptWord(0.0, 0.25, "on"),
+        TranscriptWord(0.25, 0.5, "it's"),
+        TranscriptWord(0.5, 0.8, "really"),
+        TranscriptWord(0.8, 1.0, "what"),
+        TranscriptWord(1.0, 1.2, "it"),
+        TranscriptWord(1.2, 1.4, "is"),
+    ]
+    opening = "And then they also realize that the advertising model wanted certainty on behavior"
+    time = 1.5
+    for token in opening.split():
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    middle = [f"argument{index}" for index in range(120)]
+    for token in middle:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    closing = "force these companies to do good and do what's right"
+    for token in closing.split():
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    words.extend([
+        TranscriptWord(time, time + 0.25, "then"),
+        TranscriptWord(time + 0.27, time + 0.52, "then"),
+        TranscriptWord(time + 0.54, time + 0.78, "there's"),
+    ])
+
+    segment_text = (
+        "on it's really what it is. " + opening + ". "
+        + " ".join(middle) + ". " + closing + ". then then there's"
+    )
+    transcript = [TranscriptSegment(0.0, time + 1.0, segment_text, tuple(words))]
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript, proposed_start=0.0, proposed_end=time + 0.75,
+    )
+    assert start == pytest.approx(1.5)
+    assert end == pytest.approx(words[-4].end)
+    assert 35.0 <= end - start <= 60.0
+
+
 def test_social_shortform_asr_correction_repairs_clickbait_homophone_with_timing():
     transcript = [TranscriptSegment(
         4.0, 8.0, "They use click like headlines.",
