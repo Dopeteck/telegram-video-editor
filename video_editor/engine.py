@@ -393,12 +393,185 @@ def _is_filler_word(value: str) -> bool:
     return _normalise_spoken_word(value) in SOCIAL_FILLER_WORDS
 
 
+# A narrowly scoped, high-confidence correction for a common Whisper homophone
+# in social-psychology/ad-tech clips. The exact surrounding phrase is required;
+# unrelated uses of "click" and "like" are left unchanged.
+_SOCIAL_ASR_PHRASE_CORRECTIONS = {
+    ("click", "like", "headlines"): ("clickbait", "headlines"),
+    ("click", "like", "headline"): ("clickbait", "headline"),
+}
+
+
+def _normalise_asr_token(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+def correct_social_shortform_asr_phrases(
+    transcript: list[TranscriptSegment],
+) -> list[TranscriptSegment]:
+    """Correct only exact, high-confidence ASR phrase confusions before captions render."""
+    corrected_segments: list[TranscriptSegment] = []
+    for segment in transcript:
+        source_words = list(segment.words or ())
+        output_words: list[TranscriptWord] = []
+        changed = False
+        index = 0
+        while index < len(source_words):
+            matched = None
+            for source_phrase, target_phrase in _SOCIAL_ASR_PHRASE_CORRECTIONS.items():
+                count = len(source_phrase)
+                candidate = tuple(
+                    _normalise_asr_token(word.text)
+                    for word in source_words[index:index + count]
+                )
+                if candidate != source_phrase or index + count > len(source_words):
+                    continue
+                phrase_words = source_words[index:index + count]
+                gaps = [
+                    phrase_words[offset + 1].start - phrase_words[offset].end
+                    for offset in range(count - 1)
+                ]
+                if any(gap > 0.35 or gap < -0.05 for gap in gaps):
+                    continue
+                matched = (phrase_words, target_phrase)
+                break
+
+            if matched is None:
+                output_words.append(source_words[index])
+                index += 1
+                continue
+
+            phrase_words, target_phrase = matched
+            first_word, last_source_word = phrase_words[0], phrase_words[-1]
+            corrected_text = target_phrase[0]
+            if first_word.text[:1].isupper():
+                corrected_text = corrected_text.capitalize()
+            output_words.append(TranscriptWord(
+                start=first_word.start,
+                end=phrase_words[1].end,
+                text=corrected_text,
+            ))
+            output_words.append(TranscriptWord(
+                start=last_source_word.start,
+                end=last_source_word.end,
+                text=target_phrase[1] + (
+                    last_source_word.text[len(last_source_word.text.rstrip(".,!?;:")):]
+                    if last_source_word.text.rstrip(".,!?;:") != last_source_word.text
+                    else ""
+                ),
+            ))
+            index += len(phrase_words)
+            changed = True
+
+        if changed:
+            corrected_segments.append(replace(
+                segment,
+                text=" ".join(word.text for word in output_words),
+                words=tuple(output_words),
+            ))
+        else:
+            corrected_segments.append(segment)
+    return corrected_segments
+
+
+_SENTENCE_END_RE = re.compile(r"""[.!?…]+["'’”)}\\]]*$""")
+_SENTENCE_START_WEAK_OPENERS = {
+    "and", "but", "or", "so", "because", "although", "though", "if", "when",
+    "while", "which", "that", "as", "on", "in", "at", "by", "for", "to",
+    "of", "with", "from", "after", "before", "until", "unless",
+}
+_SENTENCE_ABBREVIATIONS = {
+    "dr.", "mr.", "mrs.", "ms.", "prof.", "etc.", "e.g.", "i.e.", "u.s.",
+}
+
+
+def _word_ends_sentence(value: str) -> bool:
+    token = str(value or "").strip()
+    if not token or token.casefold() in _SENTENCE_ABBREVIATIONS:
+        return False
+    return bool(_SENTENCE_END_RE.search(token))
+
+
+def _looks_like_sentence_opening(value: str) -> bool:
+    token = str(value or "").strip()
+    match = re.search(r"[A-Za-z]", token)
+    if not match:
+        return False
+    first_letter = match.group(0)
+    normalised = _normalise_spoken_word(token)
+    return first_letter.isupper() and normalised not in _SENTENCE_START_WEAK_OPENERS
+
+
+def align_social_cut_to_sentence_boundaries(
+    transcript: list[TranscriptSegment],
+    proposed_start: float,
+    proposed_end: float,
+    *,
+    max_adjustment_seconds: float = 8.0,
+    minimum_seconds: float = 35.0,
+    maximum_seconds: float = 60.0,
+) -> tuple[float, float]:
+    """Move a proposed social cut to nearby complete spoken-sentence boundaries."""
+    timed_rows: list[tuple[TranscriptWord, bool]] = []
+    for segment in transcript:
+        segment_words = sorted(
+            (word for word in (segment.words or ()) if word.end > word.start),
+            key=lambda word: (word.start, word.end),
+        )
+        for index, word in enumerate(segment_words):
+            ends_sentence = _word_ends_sentence(word.text)
+            if index == len(segment_words) - 1 and _word_ends_sentence(segment.text):
+                ends_sentence = True
+            timed_rows.append((word, ends_sentence))
+    timed_rows.sort(key=lambda row: (row[0].start, row[0].end))
+    if not timed_rows:
+        raise ValueError("Sentence-safe social editing requires word-level timestamps.")
+
+    start_candidates: list[TranscriptWord] = []
+    for index, (word, _) in enumerate(timed_rows):
+        after_sentence = index > 0 and timed_rows[index - 1][1]
+        at_clean_clip_start = index == 0 and _looks_like_sentence_opening(word.text)
+        if (
+            (after_sentence or at_clean_clip_start)
+            and proposed_start - 0.05 <= word.start <= proposed_start + max_adjustment_seconds
+        ):
+            start_candidates.append(word)
+
+    end_candidates = [
+        word for word, ends_sentence in timed_rows
+        if ends_sentence
+        and proposed_end - max_adjustment_seconds <= word.end <= proposed_end + max_adjustment_seconds
+    ]
+
+    valid_pairs: list[tuple[float, float, float]] = []
+    for start_word in start_candidates:
+        for end_word in end_candidates:
+            duration = end_word.end - start_word.start
+            if minimum_seconds <= duration <= maximum_seconds:
+                # Prefer the closest boundary pair. A tie prefers trimming back,
+                # rather than extending the model's proposed ending.
+                score = (
+                    abs(start_word.start - proposed_start)
+                    + abs(end_word.end - proposed_end)
+                    + (0.05 if end_word.end > proposed_end else 0.0)
+                )
+                valid_pairs.append((score, start_word.start, end_word.end))
+
+    if not valid_pairs:
+        raise ValueError(
+            "The selected social cut has no nearby complete-sentence opening and ending "
+            "within the 35–60 second target. Refusing to export a mid-sentence cut."
+        )
+    _, aligned_start, aligned_end = min(valid_pairs, key=lambda row: row[0])
+    return round(aligned_start, 3), round(aligned_end, 3)
+
+
 def validate_social_cut_plan(
     payload: dict[str, Any],
     transcript: list[TranscriptSegment],
     source_duration: float,
     *,
-    minimum_seconds: float = 40.0,
+    minimum_seconds: float = 35.0,
     maximum_seconds: float = 60.0,
 ) -> SocialCutPlan:
     """Validate one transcript-grounded, self-contained short-form selection."""
@@ -431,10 +604,16 @@ def validate_social_cut_plan(
     last_word = min(timed_words, key=lambda word: abs(word.end - end))
     if abs(first_word.start - start) > 3.0 or abs(last_word.end - end) > 3.0:
         raise ValueError("The proposed social cut does not align closely enough with spoken words.")
-    start, end = first_word.start, last_word.end
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript,
+        first_word.start,
+        last_word.end,
+        minimum_seconds=minimum_seconds,
+        maximum_seconds=maximum_seconds,
+    )
     if end - start < minimum_seconds or end - start > maximum_seconds:
         raise ValueError(
-            f"Chosen social cut must be {minimum_seconds:.0f}–{maximum_seconds:.0f} seconds after speech-boundary alignment."
+            f"Chosen social cut must be {minimum_seconds:.0f}–{maximum_seconds:.0f} seconds after sentence-boundary alignment."
         )
 
     hook_quote = str(payload.get("hook_quote") or "").strip()[:180]
@@ -521,7 +700,9 @@ Rules:
 - Choose a single continuous passage between 40 and 60 seconds long. Never stitch unrelated parts together.
 - Prefer a strong opening hook in the first 3 seconds, a clear development, and a satisfying payoff or conclusion.
 - Keep one central idea. Exclude later topic drift, tangents, repeated explanations, long dead-air pauses, and setup that does not help the story.
-- Use the timestamps from the transcript. Start and end at spoken-word boundaries; do not cut a word in half.
+- Use the timestamps from the transcript. Start and end at complete spoken-sentence boundaries, not merely word boundaries; do not cut a word or a sentence in half.
+- Never open on a dangling clause, a preposition, or a continuation such as "on", "and then", or "because" unless it is the first word of a complete sentence in the transcript.
+- Never finish on an unfinished clause or trailing connector such as "and", "but", "then", or "there's". End after the last complete sentence that fits the target duration.
 - The hook_quote MUST be an exact contiguous spoken phrase from within the first 8 seconds of the selected passage.
 - Preserve the speaker's meaning and context. Do not invent words, claims, statistics, or framing.
 - Do not choose rage-bait, hate-farming, or misleading snippets. Do not make the speaker sound more extreme than they are.
@@ -1414,6 +1595,10 @@ def process_r2_clip(
             transcript, language = transcribe_video(clip_path, whisper_model)
         else:
             transcript, language = [], None
+        if edit_preset == "social_shortform" and transcript:
+            # Correct the exact, high-confidence "click like headline(s)"
+            # Whisper confusion before either cut selection or caption timing.
+            transcript = correct_social_shortform_asr_phrases(transcript)
 
         social_cut_manifest: dict[str, Any] | None = None
         if edit_preset == "social_shortform":
@@ -1493,6 +1678,7 @@ def process_r2_clip(
                     for range_start, range_end in speech_ranges
                 ],
                 "long_pauses_compacted": tightening_applied,
+                "sentence_boundaries_enforced": True,
                 "obvious_fillers_removed": fillers_removed,
                 "fillers_removed_count": filler_words_removed_count if fillers_removed else 0,
                 "visual_policy": "original source footage only; no B-roll, generated footage, logos, or watermark",
