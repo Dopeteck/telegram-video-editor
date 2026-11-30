@@ -126,7 +126,7 @@ def test_sentence_aligner_uses_segment_text_punctuation_when_word_tokens_omit_it
     for token in opening.split():
         words.append(TranscriptWord(time, time + 0.25, token))
         time += 0.27
-    middle = [f"argument{index}" for index in range(95)]
+    middle = [f"argument{index}" for index in range(120)]
     for token in middle:
         words.append(TranscriptWord(time, time + 0.25, token))
         time += 0.27
