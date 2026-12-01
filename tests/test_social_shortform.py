@@ -15,6 +15,8 @@ from video_editor.engine import (
     remap_transcript_to_edit_ranges,
     render_compacted_speech_video,
     validate_social_cut_plan,
+    audit_campaign_relevance,
+    validate_campaign_brief,
 )
 
 
@@ -431,3 +433,262 @@ def test_speech_compactor_applies_identical_cuts_to_video_and_audio(tmp_path):
     assert details["height"] == 640
     assert details["has_audio"] is True
     assert 2.3 <= details["duration"] <= 2.6
+
+
+def _campaign_transcript():
+    words = []
+    time = 0.0
+    opening = [
+        "Social", "media", "platforms", "use", "likes", "to", "reinforce",
+        "approval", "seeking", "among", "teenagers.",
+    ]
+    for token in opening:
+        words.append(TranscriptWord(time, time + 0.22, token))
+        time += 0.25
+    for index in range(170):
+        token = f"discussion{index}"
+        if index == 169:
+            token += "."
+        words.append(TranscriptWord(time, time + 0.20, token))
+        time += 0.25
+    text = " ".join(word.text for word in words)
+    return [TranscriptSegment(0.0, words[-1].end, text, tuple(words))]
+
+
+def _campaign_plan_and_brief():
+    transcript = _campaign_transcript()
+    plan = validate_social_cut_plan(
+        {
+            "start": 0.0,
+            "end": transcript[0].end,
+            "hook_quote": "Social media platforms use likes",
+            "focus": "How engagement features influence young people's behaviour",
+            "reason": "The passage directly addresses engagement design and its effect on teenagers.",
+            "content_type": "education",
+        },
+        transcript,
+        source_duration=transcript[0].end + 1.0,
+    )
+    brief = (
+        "Campaign: Youth Digital Wellbeing. Goal: explain how social-media engagement "
+        "features affect young people's attention and wellbeing. Audience: teenagers, "
+        "parents, and educators. Must communicate: addictive design, reward loops, "
+        "or effects on young people. Exclude unrelated company history and stock-market "
+        "discussion. CTA: encourage healthier platform design."
+    )
+    return transcript, plan, brief
+
+
+def test_campaign_brief_is_required_and_bounded():
+    with pytest.raises(ValueError, match="campaign brief is required"):
+        validate_campaign_brief("")
+    with pytest.raises(ValueError, match="6,000 characters"):
+        validate_campaign_brief("x" * 6001)
+    assert validate_campaign_brief("Campaign goal: educate parents about youth wellbeing.") == (
+        "Campaign goal: educate parents about youth wellbeing."
+    )
+
+
+def test_campaign_relevance_audit_accepts_only_grounded_evidence(monkeypatch):
+    transcript, plan, brief = _campaign_plan_and_brief()
+    quote = "Social media platforms use likes to reinforce approval seeking among teenagers."
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            payload = {
+                "message": {
+                    "content": json.dumps({
+                        "relevant": True,
+                        "score": 9,
+                        "supporting_quotes": [quote],
+                        "explanation": "The passage directly explains engagement design and its effect on teenagers.",
+                    })
+                }
+            }
+            return json.dumps(payload).encode("utf-8")
+
+    def fake_urlopen(request, timeout):
+        body = json.loads(request.data.decode("utf-8"))
+        prompt = json.loads(body["messages"][1]["content"])
+        assert prompt["campaign_brief"] == brief
+        assert "Social" in prompt["transcript_excerpt"]
+        return FakeResponse()
+
+    monkeypatch.setattr("video_editor.engine.urllib.request.urlopen", fake_urlopen)
+    reviewed = audit_campaign_relevance(plan, transcript, brief)
+    assert reviewed.campaign_relevance_score == 9
+    assert reviewed.campaign_evidence_quotes == (quote,)
+
+
+def test_campaign_relevance_audit_rejects_unrelated_or_unsupported_passage(monkeypatch):
+    transcript, plan, brief = _campaign_plan_and_brief()
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            payload = {
+                "message": {
+                    "content": json.dumps({
+                        "relevant": False,
+                        "score": 2,
+                        "supporting_quotes": [],
+                        "explanation": "The passage is mainly unrelated business and acquisition history.",
+                    })
+                }
+            }
+            return json.dumps(payload).encode("utf-8")
+
+    monkeypatch.setattr(
+        "video_editor.engine.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(),
+    )
+    with pytest.raises(ValueError, match="Campaign relevance gate rejected"):
+        audit_campaign_relevance(plan, transcript, brief)
+
+
+def test_campaign_aware_social_planner_sends_brief_and_runs_independent_audit(monkeypatch):
+    transcript = _campaign_transcript()
+    brief = (
+        "Campaign: Youth Digital Wellbeing. Goal: explain how social-media engagement "
+        "features affect young people's attention and wellbeing. Audience: teenagers, "
+        "parents, and educators. Must communicate addictive design or effects on young "
+        "people. Exclude unrelated stock and acquisition discussions. CTA: encourage "
+        "healthier platform design."
+    )
+    selection = {
+        "suitable": True,
+        "start": 0.0,
+        "end": transcript[0].end,
+        "hook_quote": "Social media platforms use likes",
+        "focus": "How engagement features affect young people",
+        "reason": "A complete passage directly about youth wellbeing.",
+        "content_type": "education",
+    }
+    evidence = "Social media platforms use likes to reinforce approval seeking among teenagers."
+    assessment = {
+        "relevant": True,
+        "score": 9,
+        "supporting_quotes": [evidence],
+        "explanation": "The spoken passage directly addresses the campaign objective.",
+    }
+    responses = [selection, assessment]
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "message": {"content": json.dumps(self.payload)}
+            }).encode("utf-8")
+
+    def fake_urlopen(request, timeout):
+        body = json.loads(request.data.decode("utf-8"))
+        user_payload = json.loads(body["messages"][1]["content"])
+        calls.append((body["messages"][0]["content"], user_payload))
+        return FakeResponse(responses.pop(0))
+
+    monkeypatch.setattr("video_editor.engine.urllib.request.urlopen", fake_urlopen)
+    plan = create_social_cut_plan(
+        transcript,
+        transcript[0].end + 1.0,
+        campaign_brief=brief,
+    )
+    assert len(calls) == 2
+    assert "CAMPAIGN-AWARE SELECTION" in calls[0][0]
+    assert calls[0][1]["campaign_brief"] == brief
+    assert calls[0][1]["target_duration_seconds"] == {"minimum": 40, "maximum": 60}
+    assert calls[1][1]["campaign_brief"] == brief
+    assert plan.campaign_relevance_score == 9
+    assert plan.campaign_evidence_quotes == (evidence,)
+
+
+def test_campaign_aware_planner_refuses_model_suggestion_when_no_fit_exists(monkeypatch):
+    transcript = _campaign_transcript()
+    brief = (
+        "Campaign: Road Safety. Goal: teach drivers about safe following distance and "
+        "speed control. Audience: new drivers. Must communicate safe driving practices. "
+        "Exclude social-media and entertainment topics. CTA: drive safely."
+    )
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            payload = {
+                "message": {"content": json.dumps({
+                    "suitable": False,
+                    "start": None,
+                    "end": None,
+                    "reason": "The source contains no road-safety discussion.",
+                })}
+            }
+            return json.dumps(payload).encode("utf-8")
+
+    monkeypatch.setattr(
+        "video_editor.engine.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(),
+    )
+    with pytest.raises(ValueError, match="No campaign-suitable passage"):
+        create_social_cut_plan(
+            transcript,
+            transcript[0].end + 1.0,
+            campaign_brief=brief,
+        )
+
+
+def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
+    words = [
+        TranscriptWord(0.0, 0.3, "Paypal."),
+        TranscriptWord(0.35, 0.55, "com"),
+        TranscriptWord(0.6, 0.8, "and"),
+        TranscriptWord(0.85, 1.1, "they"),
+    ]
+    time = 1.4
+    for token in "were supposed to merge after the acquisition was announced".split():
+        words.append(TranscriptWord(time, time + 0.20, token))
+        time += 0.23
+    # A genuine sentence begins after the broken domain continuation.
+    time += 0.6
+    words.append(TranscriptWord(time, time + 0.22, "The"))
+    time += 0.25
+    for token in "platform was designed to connect people and share meaningful conversations".split():
+        words.append(TranscriptWord(time, time + 0.20, token))
+        time += 0.23
+    # Give the complete passage enough spoken material to meet the target duration.
+    for index in range(130):
+        token = f"topic{index}"
+        if index == 129:
+            token += "."
+        words.append(TranscriptWord(time, time + 0.2, token))
+        time += 0.23
+    transcript = [TranscriptSegment(
+        0.0, words[-1].end, " ".join(word.text for word in words), tuple(words)
+    )]
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript, proposed_start=0.35, proposed_end=words[-1].end
+    )
+    assert start > 1.5
+    assert 35.0 <= end - start <= 60.0
