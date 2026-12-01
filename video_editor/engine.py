@@ -766,27 +766,57 @@ def validate_social_cut_plan(
         # passage, but replace that misplaced quote with the actual first
         # spoken words. This is safe because the fallback is copied only from
         # word-timed transcript tokens and is revalidated against their times.
+        # Rebuild the opening phrase from the *aligned* cut, not timed_words.
+        # timed_words is intentionally scoped to the model's original proposed
+        # [start, end] window. Sentence alignment can move the final cut beyond
+        # that window, so using it here can leave no words at the true opening.
+        aligned_words = sorted(
+            (
+                word
+                for segment in transcript
+                for word in (segment.words or ())
+                if word.end > word.start and str(word.text).strip()
+                and _normalise_spoken_word(word.text)
+            ),
+            key=lambda word: (word.start, word.end),
+        )
         opening_words = [
-            word for word in timed_words
-            if word.start >= start - 0.05 and word.start <= start + 8.0
+            word for word in aligned_words
+            if word.start >= start - 0.05
+            and word.start <= start + 8.0
+            and word.end <= start + 8.25
         ]
         repaired_hook: tuple[str, tuple[float, float]] | None = None
         for word_count in range(min(6, len(opening_words)), 1, -1):
-            candidate = " ".join(
-                str(word.text).strip() for word in opening_words[:word_count]
-                if str(word.text).strip()
+            phrase_words = opening_words[:word_count]
+            # Do not fabricate a contiguous hook across a long silence or
+            # malformed overlapping word timestamps.
+            gaps = [
+                phrase_words[index].start - phrase_words[index - 1].end
+                for index in range(1, len(phrase_words))
+            ]
+            if any(gap > 1.0 or gap < -0.25 for gap in gaps):
+                continue
+            candidate = " ".join(str(word.text).strip() for word in phrase_words)
+            # The quote is made only from the actual timed transcript tokens;
+            # its timing therefore comes directly from those same source words.
+            # Re-searching the entire transcript is unnecessary and can select
+            # a duplicate occurrence instead of the opening occurrence.
+            candidate_window = (
+                phrase_words[0].start,
+                phrase_words[-1].end,
             )
-            candidate_window = _find_timed_phrase(candidate, transcript, near=start)
             if (
-                candidate_window is not None
-                and candidate_window[0] >= start - 0.35
+                candidate_window[0] >= start - 0.35
                 and candidate_window[1] <= start + 8.0
             ):
                 repaired_hook = (candidate, candidate_window)
                 break
         if repaired_hook is None:
             raise ValueError(
-                "The selected cut has no recoverable spoken opening phrase in its first 8 seconds."
+                "The selected cut has no recoverable two-word spoken opening phrase "
+                f"within 8 seconds of its aligned start ({start:.2f}s; "
+                f"{len(opening_words)} timed words found)."
             )
         hook_quote, (hook_start, hook_end) = repaired_hook
 
