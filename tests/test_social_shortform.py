@@ -166,7 +166,7 @@ def test_sentence_aligner_uses_speech_pauses_when_whisper_has_no_punctuation():
         time += 0.27
     # Speech continues for over 35 seconds, with a sentence-level pause after
     # the final complete thought and before a lower-case continuation.
-    for index in range(120):
+    for index in range(140):
         token = f"argument{index}"
         words.append(TranscriptWord(time, time + 0.22, token))
         time += 0.24
