@@ -189,6 +189,66 @@ def test_sentence_aligner_uses_speech_pauses_when_whisper_has_no_punctuation():
     assert 35.0 <= end - start <= 60.0
 
 
+def test_social_cut_hook_recovery_uses_aligned_words_outside_the_original_proposal():
+    words = [TranscriptWord(0.0, 0.2, "the")]
+
+    # The planner proposes a passage from 10–50s, but that region has no
+    # sentence-safe opening. The aligner must move forward to the next clean
+    # sentence at 52s, which sits outside the original proposed time window.
+    time = 10.0
+    index = 0
+    while time < 49.5:
+        words.append(TranscriptWord(time, time + 0.18, f"continuation{index}"))
+        time += 0.25
+        index += 1
+
+    # A clean sentence begins after a natural pause and ends 38+ seconds later.
+    time = 52.0
+    for token in ["And", "then", "they", "also", "realize", "that"]:
+        words.append(TranscriptWord(time, time + 0.20, token))
+        time += 0.27
+
+    index = 0
+    while time < 65.0:
+        words.append(TranscriptWord(time, time + 0.20, f"argument{index}"))
+        time += 0.27
+        index += 1
+
+    words.extend([
+        TranscriptWord(time, time + 0.20, "later"),
+        TranscriptWord(time + 0.27, time + 0.47, "real"),
+        TranscriptWord(time + 0.54, time + 0.74, "phrase"),
+    ])
+    time += 1.0
+    index = 0
+    while time < 89.0:
+        words.append(TranscriptWord(time, time + 0.20, f"point{index}"))
+        time += 0.27
+        index += 1
+    words.append(TranscriptWord(time, time + 0.25, "right."))
+
+    transcript_text = " ".join(word.text for word in words)
+    transcript = [TranscriptSegment(0.0, time + 0.5, transcript_text, tuple(words))]
+
+    plan = validate_social_cut_plan(
+        {
+            "start": 10.0,
+            "end": 50.0,
+            # This is a real phrase, but it is later than the aligned opening.
+            "hook_quote": "later real phrase",
+            "focus": "A coherent argument",
+            "reason": "A complete sentence-led passage.",
+            "content_type": "interview",
+        },
+        transcript,
+        source_duration=time + 1.0,
+    )
+
+    assert plan.start == pytest.approx(52.0)
+    assert plan.hook_quote.startswith("And then they also realize")
+    assert 35.0 <= plan.end - plan.start <= 60.0
+
+
 def test_social_shortform_asr_correction_repairs_clickbait_homophone_with_timing():
     transcript = [TranscriptSegment(
         4.0, 8.0, "They use click like headlines.",
