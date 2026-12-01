@@ -755,7 +755,7 @@ def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
     words = [
         TranscriptWord(0.0, 0.2, "they"),
         TranscriptWord(0.25, 0.45, "bought"),
-        TranscriptWord(0.5, 0.8, "Paypal."),
+        TranscriptWord(0.5, 0.8, "Paypal"),
         TranscriptWord(0.85, 1.05, "com"),
         TranscriptWord(1.1, 1.3, "and"),
         TranscriptWord(1.35, 1.6, "they"),
@@ -778,8 +778,16 @@ def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
             token += "."
         words.append(TranscriptWord(time, time + 0.2, token))
         time += 0.23
+    transcript_text = (
+        "they bought Paypal.com and they were supposed to merge after the acquisition was announced. "
+        "The platform was designed to connect people and share meaningful conversations "
+        + " ".join(
+            f"topic{index}." if index == 129 else f"topic{index}"
+            for index in range(160)
+        )
+    )
     transcript = [TranscriptSegment(
-        0.0, words[-1].end, " ".join(word.text for word in words), tuple(words)
+        0.0, words[-1].end, transcript_text, tuple(words)
     )]
     start, end = align_social_cut_to_sentence_boundaries(
         transcript, proposed_start=0.6, proposed_end=words[-1].end
