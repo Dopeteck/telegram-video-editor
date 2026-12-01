@@ -660,10 +660,11 @@ def align_social_cut_to_sentence_boundaries(
             )
             # A preceding punctuation mark or Whisper segment break is not enough:
             # ASR can split a domain (e.g. "paypal.com") across segments and make
-            # the trailing ".com" look like a new sentence. Require a genuine
-            # capitalised lexical opening for every candidate boundary.
+            # the trailing ".com" look like a new sentence. Keep the split-domain
+            # guard even when punctuation was recovered from segment-level text.
             clean_opening = (
-                _is_sentence_opening_candidate(word.text)
+                not is_split_domain_boundary
+                and _is_sentence_opening_candidate(word.text)
                 and (
                     sentence_after_boundary
                     or sentence_after_pause
