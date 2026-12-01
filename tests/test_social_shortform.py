@@ -223,12 +223,13 @@ def test_sentence_aligner_accepts_lowercase_asr_words_after_segment_text_punctua
 
 
 def test_sentence_aligner_uses_lowercase_words_after_a_real_speech_pause():
-    words = [
+    leading_words = (
         TranscriptWord(0.0, 0.25, "this"),
         TranscriptWord(0.25, 0.5, "is"),
         TranscriptWord(0.5, 0.75, "an"),
         TranscriptWord(0.75, 1.0, "unfinished"),
-    ]
+    )
+    words = []
     time = 1.65
     for token in ["the", "platform", "changes", "how", "people", "think"]:
         words.append(TranscriptWord(time, time + 0.25, token))
@@ -239,7 +240,10 @@ def test_sentence_aligner_uses_lowercase_words_after_a_real_speech_pause():
         time += 0.27
     words.append(TranscriptWord(time, time + 0.25, "clearly."))
     transcript = [
-        TranscriptSegment(0.0, time + 0.3, " ".join(word.text for word in words), tuple(words))
+        TranscriptSegment(0.0, 1.0, "this is an unfinished", leading_words),
+        TranscriptSegment(
+            1.65, time + 0.3, " ".join(word.text for word in words), tuple(words)
+        ),
     ]
 
     start, end = align_social_cut_to_sentence_boundaries(
