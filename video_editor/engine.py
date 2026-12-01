@@ -638,8 +638,8 @@ def align_social_cut_to_sentence_boundaries(
             pause_before = max(0.0, word.start - previous_word.end)
             new_whisper_segment = row["segment_index"] != previous["segment_index"]
             sentence_after_pause = (
-                (pause_before >= 0.25 and _looks_like_sentence_opening(word.text))
-                or (pause_before >= 0.35 and _is_sentence_opening_candidate(word.text))
+                pause_before >= 0.25
+                and _looks_like_sentence_opening(word.text)
             )
             previous_text = str(previous_word.text or "").strip()
             next_token = _normalise_spoken_word(word.text)
