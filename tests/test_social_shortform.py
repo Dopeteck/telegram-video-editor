@@ -153,6 +153,42 @@ def test_sentence_aligner_uses_segment_text_punctuation_when_word_tokens_omit_it
     assert 35.0 <= end - start <= 60.0
 
 
+def test_sentence_aligner_uses_speech_pauses_when_whisper_has_no_punctuation():
+    words = [
+        TranscriptWord(0.0, 0.3, "on"),
+        TranscriptWord(0.3, 0.6, "it's"),
+        TranscriptWord(0.6, 0.9, "really"),
+    ]
+    time = 1.2
+    opening = "And then they also realize that the advertising model wanted certainty on behavior"
+    for token in opening.split():
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    # Speech continues for over 35 seconds, with a sentence-level pause after
+    # the final complete thought and before a lower-case continuation.
+    for index in range(120):
+        token = f"argument{index}"
+        words.append(TranscriptWord(time, time + 0.22, token))
+        time += 0.24
+    closing = "force these companies to do good and do what's right"
+    for token in closing.split():
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    end_of_sentence = words[-1].end
+    words.append(TranscriptWord(time + 0.55, time + 0.8, "then"))
+    words.append(TranscriptWord(time + 0.82, time + 1.05, "then"))
+    words.append(TranscriptWord(time + 1.07, time + 1.3, "there's"))
+    transcript = [
+        TranscriptSegment(0.0, time + 1.5, " ".join(w.text for w in words), tuple(words))
+    ]
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript, proposed_start=0.0, proposed_end=time + 1.3,
+    )
+    assert start == pytest.approx(1.2)
+    assert end == pytest.approx(end_of_sentence)
+    assert 35.0 <= end - start <= 60.0
+
+
 def test_social_shortform_asr_correction_repairs_clickbait_homophone_with_timing():
     transcript = [TranscriptSegment(
         4.0, 8.0, "They use click like headlines.",
