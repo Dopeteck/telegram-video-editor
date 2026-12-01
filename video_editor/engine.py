@@ -983,7 +983,7 @@ Rules:
     quotes = raw_quotes if isinstance(raw_quotes, list) else []
     grounded_quotes: list[str] = []
     for raw_quote in quotes[:3]:
-        quote = re.sub(r"\\s+", " ", str(raw_quote or "")).strip()
+        quote = re.sub(r"\s+", " ", str(raw_quote or "")).strip()
         tokens = re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", quote.casefold())
         if len(tokens) < 5:
             continue
