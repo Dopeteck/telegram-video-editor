@@ -482,6 +482,11 @@ _SENTENCE_START_WEAK_OPENERS = {
 _SENTENCE_ABBREVIATIONS = {
     "dr.", "mr.", "mrs.", "ms.", "prof.", "etc.", "e.g.", "i.e.", "u.s.",
 }
+_UNFINISHED_SENTENCE_TAILS = {
+    "and", "but", "or", "so", "because", "then", "there's", "there", "which",
+    "that", "to", "of", "for", "with", "on", "in", "at", "by", "from", "if",
+    "when", "while", "although", "unless",
+}
 
 
 def _word_ends_sentence(value: str) -> bool:
@@ -631,7 +636,10 @@ def align_social_cut_to_sentence_boundaries(
                 pause_after >= 0.35
                 or (next_segment and pause_after >= 0.18)
             )
-        at_transcript_end = following is None
+        at_transcript_end = (
+            following is None
+            and _normalise_spoken_word(word.text) not in _UNFINISHED_SENTENCE_TAILS
+        )
         if row["ends_sentence"] or pause_ends_sentence or at_transcript_end:
             end_candidates.append(word)
 
@@ -668,10 +676,10 @@ def align_social_cut_to_sentence_boundaries(
     # exists; this prevents retaining the unfinished clause that follows a
     # completed thought.
     trim_back_pairs = [
-        pair for pair in valid_pairs if pair[2] <= proposed_end + 0.05
+        pair for pair in valid_pairs if pair[2] <= proposed_end - 0.02
     ]
     preferred_trim_back_pairs = [
-        pair for pair in preferred_pairs if pair[2] <= proposed_end + 0.05
+        pair for pair in preferred_pairs if pair[2] <= proposed_end - 0.02
     ]
 
     # The old implementation treated the ±15s search window as a hard limit,
