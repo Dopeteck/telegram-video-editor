@@ -500,8 +500,9 @@ def _looks_like_sentence_opening(value: str) -> bool:
     if not match:
         return False
     first_letter = match.group(0)
-    normalised = _normalise_spoken_word(token)
-    return first_letter.isupper() and normalised not in _SENTENCE_START_WEAK_OPENERS
+    # Capitalised discourse markers such as "And then..." can begin a real
+    # sentence after a source pause; lower-case continuation words are excluded.
+    return first_letter.isupper()
 
 
 def _transcript_sentence_end_indexes(segment: TranscriptSegment) -> set[int]:
