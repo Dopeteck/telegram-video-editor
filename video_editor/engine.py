@@ -531,6 +531,14 @@ def _looks_like_sentence_opening(value: str) -> bool:
     return first_letter.isupper()
 
 
+def _is_sentence_opening_candidate(value: str) -> bool:
+    """Accept lower-case ASR tokens only when boundary evidence supports a new thought."""
+    if _looks_like_sentence_opening(value):
+        return True
+    token = _normalise_spoken_word(value)
+    return bool(token and token not in _SENTENCE_START_WEAK_OPENERS)
+
+
 def _transcript_sentence_end_indexes(segment: TranscriptSegment) -> set[int]:
     """Map sentence punctuation in Whisper segment text onto timed word indices."""
     words = list(segment.words or ())
@@ -630,13 +638,13 @@ def align_social_cut_to_sentence_boundaries(
             pause_before = max(0.0, word.start - previous_word.end)
             new_whisper_segment = row["segment_index"] != previous["segment_index"]
             sentence_after_pause = (
-                pause_before >= 0.25
-                and _looks_like_sentence_opening(word.text)
+                (pause_before >= 0.25 and _looks_like_sentence_opening(word.text))
+                or (pause_before >= 0.35 and _is_sentence_opening_candidate(word.text))
             )
             previous_text = str(previous_word.text or "").strip()
             next_token = _normalise_spoken_word(word.text)
             is_split_domain_boundary = (
-                previous_text.endswith(".")
+                (previous_text.endswith(".") or previous["ends_sentence"])
                 and next_token in _SPLIT_DOMAIN_SUFFIXES
                 and pause_before <= 0.45
             )
@@ -645,15 +653,17 @@ def align_social_cut_to_sentence_boundaries(
             )
             sentence_after_segment_break = (
                 new_whisper_segment
-                and pause_before >= 0.18
-                and _looks_like_sentence_opening(word.text)
+                and (
+                    (pause_before >= 0.18 and _looks_like_sentence_opening(word.text))
+                    or (pause_before >= 0.35 and _is_sentence_opening_candidate(word.text))
+                )
             )
             # A preceding punctuation mark or Whisper segment break is not enough:
             # ASR can split a domain (e.g. "paypal.com") across segments and make
             # the trailing ".com" look like a new sentence. Require a genuine
             # capitalised lexical opening for every candidate boundary.
             clean_opening = (
-                _looks_like_sentence_opening(word.text)
+                _is_sentence_opening_candidate(word.text)
                 and (
                     sentence_after_boundary
                     or sentence_after_pause
