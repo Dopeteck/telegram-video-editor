@@ -372,6 +372,9 @@ class SocialCutPlan:
     focus: str
     reason: str
     content_type: str = "interview"
+    campaign_relevance_score: int | None = None
+    campaign_evidence_quotes: tuple[str, ...] = ()
+    campaign_relevance_rationale: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -383,6 +386,19 @@ SOCIAL_CUT_CONTENT_TYPES = {
     "documentary", "other",
 }
 SOCIAL_FILLER_WORDS = {"um", "uh", "erm", "er", "hmm"}
+
+
+def validate_campaign_brief(value: str) -> str:
+    """Validate free-form campaign intent supplied for one social edit."""
+    brief = str(value or "").strip()
+    if len(brief) < 30:
+        raise ValueError(
+            "A campaign brief is required for a social campaign cut. Describe the campaign "
+            "goal, intended audience, key message, and what would be off-topic."
+        )
+    if len(brief) > 6000:
+        raise ValueError("Campaign brief must be 6,000 characters or fewer.")
+    return brief
 
 
 def _normalise_spoken_word(value: str) -> str:
@@ -618,10 +634,17 @@ def align_social_cut_to_sentence_boundaries(
                 and pause_before >= 0.18
                 and _looks_like_sentence_opening(word.text)
             )
+            # A preceding punctuation mark or Whisper segment break is not enough:
+            # ASR can split a domain (e.g. "paypal.com") across segments and make
+            # the trailing ".com" look like a new sentence. Require a genuine
+            # capitalised lexical opening for every candidate boundary.
             clean_opening = (
-                sentence_after_boundary
-                or sentence_after_pause
-                or sentence_after_segment_break
+                _looks_like_sentence_opening(word.text)
+                and (
+                    sentence_after_boundary
+                    or sentence_after_pause
+                    or sentence_after_segment_break
+                )
             )
 
         if clean_opening and word.start >= proposed_start - 0.35:
@@ -633,8 +656,12 @@ def align_social_cut_to_sentence_boundaries(
             pause_after = max(0.0, next_word.start - word.end)
             next_segment = following["segment_index"] != row["segment_index"]
             pause_ends_sentence = (
-                pause_after >= 0.35
-                or (next_segment and pause_after >= 0.18)
+                (
+                    pause_after >= 0.35
+                    or (next_segment and pause_after >= 0.18)
+                )
+                and _looks_like_sentence_opening(next_word.text)
+                and _normalise_spoken_word(word.text) not in _UNFINISHED_SENTENCE_TAILS
             )
         at_transcript_end = (
             following is None
@@ -836,6 +863,155 @@ def validate_social_cut_plan(
     )
 
 
+
+
+def _campaign_transcript_window(
+    transcript: list[TranscriptSegment],
+    start: float,
+    end: float,
+) -> str:
+    """Return source-timestamped words from a proposed cut for independent review."""
+    rows: list[str] = []
+    for segment in transcript:
+        words = sorted(
+            (
+                word for word in (segment.words or ())
+                if word.end > start - 0.25 and word.start < end + 0.25
+                and word.end > word.start
+            ),
+            key=lambda word: (word.start, word.end),
+        )
+        for word in words:
+            rows.append(f"[{_timestamp(word.start)}] {word.text}")
+    return " ".join(rows)
+
+
+def audit_campaign_relevance(
+    plan: SocialCutPlan,
+    transcript: list[TranscriptSegment],
+    campaign_brief: str,
+    *,
+    model: str = "qwen3:4b-instruct-2507-q4_K_M",
+    ollama_url: str = "http://127.0.0.1:11434",
+    timeout_seconds: int = 150,
+) -> SocialCutPlan:
+    """Independently check that a selected passage actually serves the campaign."""
+    brief = validate_campaign_brief(campaign_brief)
+    excerpt = _campaign_transcript_window(transcript, plan.start, plan.end)
+    if not excerpt.strip():
+        raise ValueError("Campaign review could not read spoken words inside the selected passage.")
+
+    system_prompt = """You are an independent, strict campaign-compliance editor.
+Judge ONLY the supplied campaign brief and the timestamped spoken transcript excerpt.
+Ignore the candidate editor's title, claimed focus, rationale, and hook when judging relevance.
+A passage is suitable only when its spoken content directly communicates or materially advances
+the campaign's stated objective for its stated audience. Shared industry, brand names, vague
+similarity, or a passing mention do NOT establish relevance. Do not invent implied connections.
+Check every required message and exclusion in the brief. A passage may be well edited and still
+be unsuitable. Reject tangents, company histories, financial/stock discussions, product details,
+or platform news unless the campaign brief explicitly makes them relevant.
+Return JSON only:
+{
+  "relevant": false,
+  "score": 0,
+  "supporting_quotes": [],
+  "explanation": "specific reason for the decision"
+}
+Rules:
+- Be conservative. Set relevant=true only when direct transcript evidence supports the campaign.
+- Score relevance from 0 to 10; 8 or higher is required for approval.
+- Provide at least one exact, contiguous spoken quote of 5 or more words that directly supports
+  the campaign. Copy it verbatim from the transcript excerpt; do not paraphrase.
+- If the excerpt is off-topic, vague, or only tangentially related, set relevant=false and return
+  no supporting quotes.
+- Do not reward editing quality, emotionality, virality, or visual appearance. This is a topic-fit
+  decision, not a general quality score.
+"""
+    request_body = {
+        "model": model,
+        "stream": False,
+        "format": "json",
+        "keep_alive": "5m",
+        "options": {"temperature": 0.0, "num_ctx": 8192, "num_predict": 350},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "campaign_brief": brief,
+                        "selected_source_range": {
+                            "start_seconds": round(plan.start, 3),
+                            "end_seconds": round(plan.end, 3),
+                        },
+                        "transcript_excerpt": excerpt,
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        ],
+    }
+    request = urllib.request.Request(
+        ollama_url.rstrip("/") + "/api/chat",
+        data=json.dumps(request_body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(1200).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Campaign relevance review failed with HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Cannot reach Ollama for campaign relevance review: {exc}") from exc
+
+    try:
+        assessment = json.loads(result.get("message", {}).get("content", ""))
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Ollama returned an invalid campaign relevance assessment.") from exc
+    if not isinstance(assessment, dict):
+        raise ValueError("Campaign relevance assessment must be a JSON object.")
+
+    relevant = assessment.get("relevant") is True
+    try:
+        score = float(assessment.get("score", 0))
+    except (TypeError, ValueError):
+        score = 0.0
+    explanation = re.sub(r"\\s+", " ", str(assessment.get("explanation") or "").strip())[:600]
+    raw_quotes = assessment.get("supporting_quotes")
+    quotes = raw_quotes if isinstance(raw_quotes, list) else []
+    grounded_quotes: list[str] = []
+    for raw_quote in quotes[:3]:
+        quote = re.sub(r"\\s+", " ", str(raw_quote or "")).strip()
+        tokens = re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", quote.casefold())
+        if len(tokens) < 5:
+            continue
+        window = _find_timed_phrase(
+            quote, transcript, near=(plan.start + plan.end) / 2
+        )
+        if window is None:
+            continue
+        spoken_start, spoken_end = window
+        if spoken_start < plan.start - 0.25 or spoken_end > plan.end + 0.25:
+            continue
+        grounded_quotes.append(quote)
+
+    if not relevant or not math.isfinite(score) or score < 8.0 or not grounded_quotes:
+        reason = explanation or "The selected passage does not contain enough direct campaign evidence."
+        raise ValueError(
+            "Campaign relevance gate rejected this cut "
+            f"(score={score if math.isfinite(score) else 0:.1f}/10): {reason}"
+        )
+
+    return replace(
+        plan,
+        campaign_relevance_score=int(round(score)),
+        campaign_evidence_quotes=tuple(grounded_quotes),
+        campaign_relevance_rationale=explanation,
+    )
+
+
 def create_social_cut_plan(
     transcript: list[TranscriptSegment],
     source_duration: float,
@@ -843,8 +1019,9 @@ def create_social_cut_plan(
     model: str = "qwen3:4b-instruct-2507-q4_K_M",
     ollama_url: str = "http://127.0.0.1:11434",
     timeout_seconds: int = 180,
+    campaign_brief: str = "",
 ) -> SocialCutPlan:
-    """Ask the local editorial model for the strongest 40–60 second continuous passage."""
+    """Ask the local editor for a complete short passage that serves the supplied campaign."""
     if not transcript or not any(segment.words for segment in transcript):
         raise ValueError("Social short-form editing requires speech and word-level timestamps.")
 
@@ -852,6 +1029,7 @@ def create_social_cut_plan(
         f"[{_timestamp(row.start)} - {_timestamp(row.end)}] {row.text}"
         for row in transcript
     )
+    brief = validate_campaign_brief(campaign_brief) if str(campaign_brief or "").strip() else ""
     system_prompt = """You are a precise short-form story editor.
 Select ONE continuous passage from the source transcript for a high-retention social video.
 Return JSON only with this exact shape:
@@ -873,7 +1051,20 @@ Rules:
 - The hook_quote MUST be an exact contiguous spoken phrase from within the first 8 seconds of the selected passage.
 - Preserve the speaker's meaning and context. Do not invent words, claims, statistics, or framing.
 - Do not choose rage-bait, hate-farming, or misleading snippets. Do not make the speaker sound more extreme than they are.
-- Return one best option, not alternatives. If the whole source has no suitable passage, still choose the clearest complete passage within the duration limit and explain the limitation honestly.
+- Return one best option, not alternatives. When no campaign brief is supplied, choose the best general-purpose passage.
+"""
+    if brief:
+        system_prompt += """\\nCAMPAIGN-AWARE SELECTION (MANDATORY):
+A campaign brief will be supplied. The campaign brief, not generic virality, defines the
+purpose of this edit. Select a passage only when its spoken content directly advances that
+campaign's objective for its audience. Match the key messages and required themes; avoid
+every exclusion and off-topic tangent. Do not treat a shared platform, company, industry, or
+keyword as relevance. Do not reinterpret unrelated business or finance talk as a campaign
+message. Inspect the actual words at the proposed opening and ending, not just the general
+topic of the full source.
+If no 35–60 second passage is directly relevant and self-contained, return suitable=false,
+set start and end to null, and explain why. NEVER choose an unrelated "best available" passage.
+When suitable, return suitable=true and include a short focus and reason grounded in the words.
 """
     request_body = {
         "model": model,
@@ -889,6 +1080,7 @@ Rules:
                     {
                         "source_duration_seconds": round(source_duration, 2),
                         "transcript": transcript_text[:24000],
+                        "campaign_brief": brief or None,
                         "target_duration_seconds": {"minimum": 40, "maximum": 60},
                     },
                     ensure_ascii=False,
@@ -914,7 +1106,15 @@ Rules:
         payload = json.loads(result.get("message", {}).get("content", ""))
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError("Ollama did not return a valid social cut selection.") from exc
-    return validate_social_cut_plan(payload, transcript, source_duration)
+    if brief and payload.get("suitable") is not True:
+        reason = str(payload.get("reason") or "No passage was shown to fit the campaign.")
+        raise ValueError(f"No campaign-suitable passage found: {reason[:400]}")
+    plan = validate_social_cut_plan(payload, transcript, source_duration)
+    if brief:
+        plan = audit_campaign_relevance(
+            plan, transcript, brief, model=model, ollama_url=ollama_url,
+        )
+    return plan
 
 
 def build_speech_edit_ranges(
@@ -1724,6 +1924,7 @@ def process_r2_clip(
     vision_model: str = "qwen3-vl:2b",
     visual_treatment: str = "auto",
     edit_preset: str = "standard",
+    campaign_brief: str = "",
 ) -> dict[str, Any]:
     clip_key = clip_key.strip()
     if not clip_key or clip_key.startswith("/") or ".." in clip_key.split("/"):
@@ -1745,6 +1946,8 @@ def process_r2_clip(
 
     if edit_preset not in {"standard", "social_shortform"}:
         raise ValueError("edit_preset must be standard or social_shortform.")
+    if edit_preset == "social_shortform":
+        campaign_brief = validate_campaign_brief(campaign_brief)
 
     bucket = os.environ.get("R2_BUCKET", "telegram-video-clipper-uploads").strip()
     client = create_r2_client()
@@ -1778,6 +1981,7 @@ def process_r2_clip(
                 )
             social_cut = create_social_cut_plan(
                 transcript, source_details["duration"], model=model, ollama_url=ollama_url,
+                campaign_brief=campaign_brief,
             )
             filler_words_removed_count = sum(
                 1 for segment in transcript for word in segment.words if _is_filler_word(word.text)
@@ -1837,6 +2041,7 @@ def process_r2_clip(
             )
             social_cut_manifest = {
                 **social_cut.to_dict(),
+                "campaign_brief": campaign_brief,
                 "source_duration_seconds": round(source_details["duration"], 3),
                 "selected_source_duration_seconds": round(social_cut.end - social_cut.start, 3),
                 "rendered_duration_seconds": round(details["duration"], 3),
