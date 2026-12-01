@@ -504,6 +504,10 @@ _UNFINISHED_SENTENCE_TAILS = {
     "when", "while", "although", "unless", "i", "we", "you", "they", "he",
     "she", "it", "a", "an", "the", "my", "your", "our", "their",
 }
+_SPLIT_DOMAIN_SUFFIXES = {
+    "com", "net", "org", "io", "co", "ai", "app", "dev", "gov", "edu",
+    "uk", "ng", "us", "info", "biz", "me",
+}
 
 
 def _word_ends_sentence(value: str) -> bool:
@@ -629,7 +633,16 @@ def align_social_cut_to_sentence_boundaries(
                 pause_before >= 0.25
                 and _looks_like_sentence_opening(word.text)
             )
-            sentence_after_boundary = previous["ends_sentence"]
+            previous_text = str(previous_word.text or "").strip()
+            next_token = _normalise_spoken_word(word.text)
+            is_split_domain_boundary = (
+                previous_text.endswith(".")
+                and next_token in _SPLIT_DOMAIN_SUFFIXES
+                and pause_before <= 0.45
+            )
+            sentence_after_boundary = (
+                previous["ends_sentence"] and not is_split_domain_boundary
+            )
             sentence_after_segment_break = (
                 new_whisper_segment
                 and pause_before >= 0.18
