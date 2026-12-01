@@ -501,7 +501,8 @@ _SENTENCE_ABBREVIATIONS = {
 _UNFINISHED_SENTENCE_TAILS = {
     "and", "but", "or", "so", "because", "then", "there's", "there", "which",
     "that", "to", "of", "for", "with", "on", "in", "at", "by", "from", "if",
-    "when", "while", "although", "unless",
+    "when", "while", "although", "unless", "i", "we", "you", "they", "he",
+    "she", "it", "a", "an", "the", "my", "your", "our", "their",
 }
 
 
@@ -978,7 +979,7 @@ Rules:
         score = float(assessment.get("score", 0))
     except (TypeError, ValueError):
         score = 0.0
-    explanation = re.sub(r"\\s+", " ", str(assessment.get("explanation") or "").strip())[:600]
+    explanation = re.sub(r"\s+", " ", str(assessment.get("explanation") or "").strip())[:600]
     raw_quotes = assessment.get("supporting_quotes")
     quotes = raw_quotes if isinstance(raw_quotes, list) else []
     grounded_quotes: list[str] = []
@@ -1054,7 +1055,7 @@ Rules:
 - Return one best option, not alternatives. When no campaign brief is supplied, choose the best general-purpose passage.
 """
     if brief:
-        system_prompt += """\\nCAMPAIGN-AWARE SELECTION (MANDATORY):
+        system_prompt += """\nCAMPAIGN-AWARE SELECTION (MANDATORY):
 A campaign brief will be supplied. The campaign brief, not generic virality, defines the
 purpose of this edit. Select a passage only when its spoken content directly advances that
 campaign's objective for its audience. Match the key messages and required themes; avoid
@@ -1065,6 +1066,7 @@ topic of the full source.
 If no 35–60 second passage is directly relevant and self-contained, return suitable=false,
 set start and end to null, and explain why. NEVER choose an unrelated "best available" passage.
 When suitable, return suitable=true and include a short focus and reason grounded in the words.
+The JSON MUST include a boolean "suitable" field. Set it false if no suitable passage exists.
 """
     request_body = {
         "model": model,
