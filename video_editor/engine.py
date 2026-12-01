@@ -661,7 +661,6 @@ def align_social_cut_to_sentence_boundaries(
                     pause_after >= 0.35
                     or (next_segment and pause_after >= 0.18)
                 )
-                and _looks_like_sentence_opening(next_word.text)
                 and _normalise_spoken_word(word.text) not in _UNFINISHED_SENTENCE_TAILS
             )
         at_transcript_end = (
