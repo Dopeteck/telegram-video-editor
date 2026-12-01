@@ -917,12 +917,24 @@ def audit_campaign_relevance(
     system_prompt = """You are an independent, strict campaign-compliance editor.
 Judge ONLY the supplied campaign brief and the timestamped spoken transcript excerpt.
 Ignore the candidate editor's title, claimed focus, rationale, and hook when judging relevance.
-A passage is suitable only when its spoken content directly communicates or materially advances
-the campaign's stated objective for its stated audience. Shared industry, brand names, vague
-similarity, or a passing mention do NOT establish relevance. Do not invent implied connections.
-Check every required message and exclusion in the brief. A passage may be well edited and still
-be unsuitable. Reject tangents, company histories, financial/stock discussions, product details,
-or platform news unless the campaign brief explicitly makes them relevant.
+A passage is suitable when its spoken content directly communicates or materially advances
+the campaign objective through a substantive theme or mechanism stated in the brief. The
+audience field identifies the campaign's intended recipients; it does NOT require the speaker
+to name that demographic in every relevant passage.
+Interpret explicit alternatives (including items joined by "or") as alternatives. Do not
+require one short passage to cover every listed theme or downstream effect.
+For a youth digital-wellbeing campaign, a passage can qualify when it substantively explains
+how like/reaction buttons, social validation, approval seeking, notification design, variable
+rewards, engagement optimisation, habit-forming features, or attention capture encourage
+repeat use or compete for attention—even if the speaker does not explicitly mention children
+or teenagers. These are mechanisms that can directly advance the campaign when they are
+part of its stated themes. Do NOT invent youth-specific, developmental, or clinical harms
+unless the transcript actually states them.
+A bare mention of a platform, brand, like button, notification, or campaign keyword is NOT
+enough. Shared industry, vague similarity, passing mentions, or connections the speaker never
+explains do NOT establish relevance. Check the objective, alternatives in the listed themes,
+and every exclusion. Reject unrelated tangents, company histories, financial/stock discussions,
+product details, or platform news unless the brief explicitly makes them relevant.
 Return JSON only:
 {
   "relevant": false,
@@ -931,10 +943,12 @@ Return JSON only:
   "explanation": "specific reason for the decision"
 }
 Rules:
-- Be conservative. Set relevant=true only when direct transcript evidence supports the campaign.
+- Be conservative, but assess the mechanism actually discussed rather than demanding an
+  explicit mention of every audience segment or downstream consequence.
+- Set relevant=true only when direct transcript evidence supports a substantive campaign theme.
 - Score relevance from 0 to 10; 8 or higher is required for approval.
 - Provide at least one exact, contiguous spoken quote of 5 or more words that directly supports
-  the campaign. Copy it verbatim from the transcript excerpt; do not paraphrase.
+  the theme. Copy it verbatim from the transcript excerpt; do not paraphrase.
 - If the excerpt is off-topic, vague, or only tangentially related, set relevant=false and return
   no supporting quotes.
 - Do not reward editing quality, emotionality, virality, or visual appearance. This is a topic-fit
@@ -1068,12 +1082,25 @@ Rules:
 """
     if brief:
         system_prompt += """\nCAMPAIGN-AWARE SELECTION (MANDATORY):
-A campaign brief will be supplied. The campaign brief, not generic virality, defines the
-purpose of this edit. Select a passage only when its spoken content directly advances that
-campaign's objective for its audience. Match the key messages and required themes; avoid
-every exclusion and off-topic tangent. Do not treat a shared platform, company, industry, or
-keyword as relevance. Do not reinterpret unrelated business or finance talk as a campaign
-message. Inspect the actual words at the proposed opening and ending, not just the general
+The campaign brief, not generic virality, defines the purpose of this edit. Match its
+objective through direct, substantive spoken evidence. Interpret explicit alternatives
+(including items joined by "or") as alternatives; do not require one passage to cover every
+listed theme or downstream effect.
+The audience field identifies who the campaign is for; it does NOT require the speaker to
+name that demographic in every relevant passage. A passage may advance the campaign by
+explaining a central design mechanism or incentive underlying the problem, even if the
+speaker does not state every downstream effect.
+For a youth digital-wellbeing campaign, substantive explanations of like/reaction buttons,
+social validation, approval seeking, notification design, variable rewards, engagement
+optimisation, habit-forming features, or attention capture can qualify when the speaker
+explains how they encourage repeat use or compete for attention—even without explicitly
+naming children or teenagers. Treat these as potentially relevant mechanisms when they
+match the brief's stated themes. Do not invent youth-specific, developmental, or clinical
+harms that the transcript does not state.
+A bare mention of a platform, brand, like button, notification, or campaign keyword is NOT
+enough. Shared industry, company, or keyword alone, passing mentions, and tangential
+business/finance material do NOT establish relevance. Avoid every exclusion and off-topic
+tangent. Inspect the actual words at the proposed opening and ending, not just the general
 topic of the full source.
 If no 35–60 second passage is directly relevant and self-contained, return suitable=false,
 set start and end to null, and explain why. NEVER choose an unrelated "best available" passage.
