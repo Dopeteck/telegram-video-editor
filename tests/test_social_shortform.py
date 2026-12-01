@@ -191,6 +191,65 @@ def test_sentence_aligner_uses_speech_pauses_when_whisper_has_no_punctuation():
     assert 35.0 <= end - start <= 60.0
 
 
+def test_sentence_aligner_accepts_lowercase_asr_words_after_segment_text_punctuation():
+    words = [
+        TranscriptWord(0.0, 0.3, "on"),
+        TranscriptWord(0.3, 0.6, "it's"),
+        TranscriptWord(0.6, 0.9, "really"),
+    ]
+    time = 1.2
+    opening = ["the", "platform", "changes", "how", "people", "think"]
+    for token in opening:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    argument = [f"argument{index}" for index in range(135)]
+    for token in argument:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    words.append(TranscriptWord(time, time + 0.25, "right"))
+    segment_text = (
+        "on it's really. the platform changes how people think. "
+        + " ".join(argument)
+        + " right."
+    )
+    transcript = [TranscriptSegment(0.0, time + 0.3, segment_text, tuple(words))]
+
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript, proposed_start=0.0, proposed_end=time + 0.25,
+    )
+
+    assert start == pytest.approx(1.2)
+    assert 35.0 <= end - start <= 60.0
+
+
+def test_sentence_aligner_uses_lowercase_words_after_a_real_speech_pause():
+    words = [
+        TranscriptWord(0.0, 0.25, "this"),
+        TranscriptWord(0.25, 0.5, "is"),
+        TranscriptWord(0.5, 0.75, "an"),
+        TranscriptWord(0.75, 1.0, "unfinished"),
+    ]
+    time = 1.65
+    for token in ["the", "platform", "changes", "how", "people", "think"]:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    argument = [f"thought{index}" for index in range(135)]
+    for token in argument:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    words.append(TranscriptWord(time, time + 0.25, "clearly."))
+    transcript = [
+        TranscriptSegment(0.0, time + 0.3, " ".join(word.text for word in words), tuple(words))
+    ]
+
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript, proposed_start=0.0, proposed_end=time + 0.25,
+    )
+
+    assert start == pytest.approx(1.65)
+    assert 35.0 <= end - start <= 60.0
+
+
 def test_social_cut_hook_recovery_uses_aligned_words_outside_the_original_proposal():
     words = [TranscriptWord(0.0, 0.2, "the")]
 
