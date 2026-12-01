@@ -47,6 +47,10 @@ on:
         options:
           - standard
           - social_shortform
+      campaign_brief:
+        description: "Required for social_shortform. Describe campaign goal, audience, key messages, exclusions, and CTA."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -177,6 +181,7 @@ jobs:
           CAPTION_MODE: ${{ inputs.caption_mode }}
           VISUAL_TREATMENT: ${{ inputs.visual_treatment }}
           EDIT_PRESET: ${{ inputs.edit_preset }}
+          CAMPAIGN_BRIEF: ${{ inputs.campaign_brief }}
           JOB_ID: ${{ github.run_id }}
         run: |
           python -m video_editor process-r2 \
@@ -187,6 +192,7 @@ jobs:
             --caption-mode "$CAPTION_MODE" \
             --visual-treatment "$VISUAL_TREATMENT" \
             --edit-preset "$EDIT_PRESET" \
+            --campaign-brief "$CAMPAIGN_BRIEF" \
             --model "$AI_MODEL" \
             --vision-model "$AI_VISION_MODEL" \
             --ollama-url "$OLLAMA_HOST"
