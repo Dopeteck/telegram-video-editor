@@ -516,8 +516,11 @@ def test_campaign_relevance_audit_accepts_only_grounded_evidence(monkeypatch):
     def fake_urlopen(request, timeout):
         body = json.loads(request.data.decode("utf-8"))
         prompt = json.loads(body["messages"][1]["content"])
+        system_prompt = body["messages"][0]["content"]
         assert prompt["campaign_brief"] == brief
         assert "Social" in prompt["transcript_excerpt"]
+        assert "audience field identifies the campaign's intended recipients" in system_prompt
+        assert "like/reaction buttons" in system_prompt
         return FakeResponse()
 
     monkeypatch.setattr("video_editor.engine.urllib.request.urlopen", fake_urlopen)
@@ -614,6 +617,9 @@ def test_campaign_aware_social_planner_sends_brief_and_runs_independent_audit(mo
     )
     assert len(calls) == 2
     assert "CAMPAIGN-AWARE SELECTION" in calls[0][0]
+    assert "Interpret explicit alternatives" in calls[0][0]
+    assert "like/reaction buttons" in calls[0][0]
+    assert "does NOT require the speaker to" in calls[0][0]
     assert calls[0][1]["campaign_brief"] == brief
     assert calls[0][1]["target_duration_seconds"] == {"minimum": 40, "maximum": 60}
     assert calls[1][1]["campaign_brief"] == brief
