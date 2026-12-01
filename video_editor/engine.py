@@ -663,11 +663,25 @@ def align_social_cut_to_sentence_boundaries(
             if start_delta <= max_adjustment_seconds and end_delta <= max_adjustment_seconds:
                 preferred_pairs.append(pair)
 
+    # Prefer trimming to the last complete sentence before the model's
+    # proposed out-point. Only extend beyond it when no valid earlier ending
+    # exists; this prevents retaining the unfinished clause that follows a
+    # completed thought.
+    trim_back_pairs = [
+        pair for pair in valid_pairs if pair[2] <= proposed_end + 0.05
+    ]
+    preferred_trim_back_pairs = [
+        pair for pair in preferred_pairs if pair[2] <= proposed_end + 0.05
+    ]
+
     # The old implementation treated the ±15s search window as a hard limit,
-    # causing good real transcripts to fail. It is now a preference only; if
-    # needed, select the closest valid sentence span elsewhere in the same
-    # proposed passage/transcript rather than exporting a mid-sentence cut.
-    candidates = preferred_pairs or valid_pairs
+    # causing good real transcripts to fail. It is now a preference only.
+    candidates = (
+        preferred_trim_back_pairs
+        or trim_back_pairs
+        or preferred_pairs
+        or valid_pairs
+    )
     if not candidates:
         raise ValueError(
             "No complete-sentence or speech-pause span fits the 35–60 second target "
