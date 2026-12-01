@@ -505,7 +505,7 @@ def _looks_like_sentence_opening(value: str) -> bool:
 
 
 def _transcript_sentence_end_indexes(segment: TranscriptSegment) -> set[int]:
-    """Map punctuation in Whisper's segment text back to word-timed transcript indices."""
+    """Map sentence punctuation in Whisper segment text onto timed word indices."""
     words = list(segment.words or ())
     if not words:
         return set()
@@ -518,32 +518,43 @@ def _transcript_sentence_end_indexes(segment: TranscriptSegment) -> set[int]:
     for part in sentence_parts:
         if not re.search(r"[.!?…]", part):
             continue
-        phrase_tokens = [
+        text_tokens = [
             _normalise_spoken_word(token)
             for token in re.findall(r"[A-Za-z0-9]+(?:['’][A-Za-z0-9]+)?", part)
         ]
-        phrase_tokens = [token for token in phrase_tokens if token]
-        if not phrase_tokens:
+        text_tokens = [token for token in text_tokens if token]
+        if not text_tokens:
             continue
 
-        matched_end = None
-        # Prefer monotonic exact alignment. Whisper occasionally drops a
-        # punctuation mark from its word token while retaining it in segment.text.
-        for start_index in range(cursor, len(normalised_words) - len(phrase_tokens) + 1):
-            if normalised_words[start_index:start_index + len(phrase_tokens)] == phrase_tokens:
-                matched_end = start_index + len(phrase_tokens) - 1
-                cursor = matched_end + 1
-                break
-        if matched_end is not None:
-            end_indexes.add(matched_end)
+        # Do not require the whole sentence to align exactly. Whisper can
+        # normalise contractions, omit disfluencies, or join words differently.
+        # The sentence-final lexical token is enough to locate the timed end.
+        terminal = text_tokens[-1]
+        match = next(
+            (
+                index for index in range(cursor, len(normalised_words))
+                if normalised_words[index] == terminal
+            ),
+            None,
+        )
+        if match is None:
+            # A conservative local fallback handles a final token split into
+            # two Whisper words (e.g. a punctuation-attached contraction).
+            for index in range(cursor, min(len(normalised_words), cursor + 5)):
+                if terminal and (
+                    terminal in normalised_words[index]
+                    or normalised_words[index] in terminal
+                ):
+                    match = index
+                    break
+        if match is not None:
+            end_indexes.add(match)
+            cursor = match + 1
 
-    # Preserve punctuation already attached to the word-level tokens.
     end_indexes.update(
         index for index, word in enumerate(words)
         if _word_ends_sentence(word.text)
     )
-    # The final word of a Whisper segment is also a known sentence boundary
-    # when segment-level text ends with terminal punctuation.
     if _word_ends_sentence(segment.text):
         end_indexes.add(len(words) - 1)
     return end_indexes
@@ -558,9 +569,9 @@ def align_social_cut_to_sentence_boundaries(
     minimum_seconds: float = 35.0,
     maximum_seconds: float = 60.0,
 ) -> tuple[float, float]:
-    """Move a proposed social cut to nearby complete spoken-sentence boundaries."""
-    timed_rows: list[tuple[TranscriptWord, bool]] = []
-    for segment in transcript:
+    """Choose the nearest complete-sentence span, using punctuation and natural pauses."""
+    timed_rows: list[dict[str, Any]] = []
+    for segment_index, segment in enumerate(transcript):
         indexed_words = [
             (index, word) for index, word in enumerate(segment.words or ())
             if word.end > word.start
@@ -568,49 +579,102 @@ def align_social_cut_to_sentence_boundaries(
         indexed_words.sort(key=lambda row: (row[1].start, row[1].end))
         sentence_end_indexes = _transcript_sentence_end_indexes(segment)
         for original_index, word in indexed_words:
-            timed_rows.append((word, original_index in sentence_end_indexes))
-    timed_rows.sort(key=lambda row: (row[0].start, row[0].end))
+            timed_rows.append({
+                "word": word,
+                "ends_sentence": original_index in sentence_end_indexes,
+                "segment_index": segment_index,
+                "original_index": original_index,
+            })
+    timed_rows.sort(key=lambda row: (row["word"].start, row["word"].end))
     if not timed_rows:
         raise ValueError("Sentence-safe social editing requires word-level timestamps.")
 
     start_candidates: list[TranscriptWord] = []
-    for index, (word, _) in enumerate(timed_rows):
-        after_sentence = index > 0 and timed_rows[index - 1][1]
-        at_clean_clip_start = index == 0 and _looks_like_sentence_opening(word.text)
-        if (
-            (after_sentence or at_clean_clip_start)
-            and proposed_start - 0.05 <= word.start <= proposed_start + max_adjustment_seconds
-        ):
+    end_candidates: list[TranscriptWord] = []
+    for index, row in enumerate(timed_rows):
+        word = row["word"]
+        previous = timed_rows[index - 1] if index else None
+        following = timed_rows[index + 1] if index + 1 < len(timed_rows) else None
+
+        if previous is None:
+            clean_opening = _looks_like_sentence_opening(word.text)
+        else:
+            previous_word = previous["word"]
+            pause_before = max(0.0, word.start - previous_word.end)
+            new_whisper_segment = row["segment_index"] != previous["segment_index"]
+            sentence_after_pause = (
+                pause_before >= 0.25
+                and _looks_like_sentence_opening(word.text)
+            )
+            sentence_after_boundary = previous["ends_sentence"]
+            sentence_after_segment_break = (
+                new_whisper_segment
+                and pause_before >= 0.18
+                and _looks_like_sentence_opening(word.text)
+            )
+            clean_opening = (
+                sentence_after_boundary
+                or sentence_after_pause
+                or sentence_after_segment_break
+            )
+
+        if clean_opening and word.start >= proposed_start - 0.35:
             start_candidates.append(word)
 
-    end_candidates = [
-        word for word, ends_sentence in timed_rows
-        if ends_sentence
-        and proposed_end - max_adjustment_seconds <= word.end <= proposed_end + max_adjustment_seconds
-    ]
+        pause_ends_sentence = False
+        if following is not None:
+            next_word = following["word"]
+            pause_after = max(0.0, next_word.start - word.end)
+            next_segment = following["segment_index"] != row["segment_index"]
+            pause_ends_sentence = (
+                pause_after >= 0.35
+                or (next_segment and pause_after >= 0.18)
+            )
+        at_transcript_end = following is None
+        if row["ends_sentence"] or pause_ends_sentence or at_transcript_end:
+            end_candidates.append(word)
+
+    if not start_candidates or not end_candidates:
+        raise ValueError(
+            "Could not detect usable sentence or speech-pause boundaries "
+            f"(starts={len(start_candidates)}, ends={len(end_candidates)}, "
+            f"segments={len(transcript)}, words={len(timed_rows)})."
+        )
 
     valid_pairs: list[tuple[float, float, float]] = []
+    preferred_pairs: list[tuple[float, float, float]] = []
     for start_word in start_candidates:
         for end_word in end_candidates:
             duration = end_word.end - start_word.start
-            if minimum_seconds <= duration <= maximum_seconds:
-                # Prefer the closest boundary pair. A tie prefers trimming back,
-                # rather than extending the model's proposed ending.
-                score = (
-                    abs(start_word.start - proposed_start)
-                    + abs(end_word.end - proposed_end)
-                    + (0.05 if end_word.end > proposed_end else 0.0)
-                )
-                valid_pairs.append((score, start_word.start, end_word.end))
+            if not minimum_seconds <= duration <= maximum_seconds:
+                continue
+            start_delta = abs(start_word.start - proposed_start)
+            end_delta = abs(end_word.end - proposed_end)
+            # Prefer a boundary close to the model's chosen passage. Within
+            # equal distance, prefer a 40–50s cut and trimming the ending back.
+            duration_penalty = abs(duration - 45.0) * 0.02
+            score = (
+                start_delta + end_delta + duration_penalty
+                + (0.10 if end_word.end > proposed_end else 0.0)
+            )
+            pair = (score, start_word.start, end_word.end)
+            valid_pairs.append(pair)
+            if start_delta <= max_adjustment_seconds and end_delta <= max_adjustment_seconds:
+                preferred_pairs.append(pair)
 
-    if not valid_pairs:
+    # The old implementation treated the ±15s search window as a hard limit,
+    # causing good real transcripts to fail. It is now a preference only; if
+    # needed, select the closest valid sentence span elsewhere in the same
+    # proposed passage/transcript rather than exporting a mid-sentence cut.
+    candidates = preferred_pairs or valid_pairs
+    if not candidates:
         raise ValueError(
-            "The selected social cut has no nearby complete-sentence opening and ending "
-            "within the 35–60 second target (searched ±15 seconds). Refusing to export a mid-sentence cut."
+            "No complete-sentence or speech-pause span fits the 35–60 second target "
+            f"(starts={len(start_candidates)}, ends={len(end_candidates)}, "
+            f"proposed={proposed_start:.2f}–{proposed_end:.2f}s)."
         )
-    _, aligned_start, aligned_end = min(valid_pairs, key=lambda row: row[0])
+    _, aligned_start, aligned_end = min(candidates, key=lambda row: row[0])
     return round(aligned_start, 3), round(aligned_end, 3)
-
 
 def validate_social_cut_plan(
     payload: dict[str, Any],
