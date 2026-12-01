@@ -777,10 +777,10 @@ def validate_social_cut_plan(
     last_word = min(timed_words, key=lambda word: abs(word.end - end))
     if abs(first_word.start - start) > 3.0 or abs(last_word.end - end) > 3.0:
         raise ValueError("The proposed social cut does not align closely enough with spoken words.")
-    if last_word.end - first_word.start < minimum_seconds:
-        raise ValueError(
-            f"Chosen social cut must be {minimum_seconds:.0f}–{maximum_seconds:.0f} seconds before sentence-boundary alignment."
-        )
+    # Do not reject a short initial model proposal here. Whisper/model time ranges can
+    # land inside a thought or stop just before a complete sentence. The aligner can
+    # extend to a nearby complete sentence (or natural speech-pause boundary), then
+    # the final 35–60s duration check below decides whether a safe cut exists.
     start, end = align_social_cut_to_sentence_boundaries(
         transcript,
         first_word.start,

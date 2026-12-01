@@ -317,16 +317,43 @@ def test_social_cut_validation_repairs_an_exact_but_late_hook_with_actual_openin
     assert plan.hook_quote == "The like button changes word4 word5"
 
 
-def test_social_cut_validation_rejects_a_passage_outside_duration_limits():
-    with pytest.raises(ValueError, match="35–60 seconds"):
+def test_social_cut_validation_expands_a_short_model_proposal_to_complete_sentences():
+    # The model proposes only the first 30 seconds, but the transcript contains
+    # a complete 46-second thought. Alignment should extend to that thought
+    # before enforcing the final duration requirement.
+    plan = validate_social_cut_plan(
+        {
+            "start": 0.1,
+            "end": 30.0,
+            "hook_quote": "The like button changes",
+            "focus": "How likes reinforce behaviour",
+            "reason": "A complete thought that continues beyond the model's short proposal.",
+            "content_type": "interview",
+        },
+        _long_transcript(),
+        source_duration=55.0,
+    )
+    assert plan.start == pytest.approx(0.0)
+    assert 35.0 <= plan.end - plan.start <= 60.0
+
+
+def test_social_cut_validation_still_rejects_a_source_without_a_35_second_sentence_safe_passage():
+    words = [TranscriptWord(0.0, 0.4, "The")]
+    for index in range(1, 29):
+        words.append(TranscriptWord(float(index), index + 0.4, f"word{index}"))
+    words.append(TranscriptWord(29.0, 29.4, "ending."))
+    transcript = [TranscriptSegment(
+        0.0, 30.0, " ".join(word.text for word in words), tuple(words)
+    )]
+    with pytest.raises(ValueError, match="35–60 second target"):
         validate_social_cut_plan(
             {
                 "start": 0.0,
-                "end": 30.0,
-                "hook_quote": "The like button",
+                "end": 29.4,
+                "hook_quote": "The word1",
             },
-            _long_transcript(),
-            source_duration=55.0,
+            transcript,
+            source_duration=30.0,
         )
 
 
