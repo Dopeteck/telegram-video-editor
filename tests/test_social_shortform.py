@@ -661,12 +661,14 @@ def test_campaign_aware_planner_refuses_model_suggestion_when_no_fit_exists(monk
 
 def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
     words = [
-        TranscriptWord(0.0, 0.3, "Paypal."),
-        TranscriptWord(0.35, 0.55, "com"),
-        TranscriptWord(0.6, 0.8, "and"),
-        TranscriptWord(0.85, 1.1, "they"),
+        TranscriptWord(0.0, 0.2, "they"),
+        TranscriptWord(0.25, 0.45, "bought"),
+        TranscriptWord(0.5, 0.8, "Paypal."),
+        TranscriptWord(0.85, 1.05, "com"),
+        TranscriptWord(1.1, 1.3, "and"),
+        TranscriptWord(1.35, 1.6, "they"),
     ]
-    time = 1.4
+    time = 1.8
     for token in "were supposed to merge after the acquisition was announced".split():
         words.append(TranscriptWord(time, time + 0.20, token))
         time += 0.23
