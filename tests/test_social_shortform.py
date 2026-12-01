@@ -191,6 +191,69 @@ def test_sentence_aligner_uses_speech_pauses_when_whisper_has_no_punctuation():
     assert 35.0 <= end - start <= 60.0
 
 
+def test_sentence_aligner_accepts_lowercase_asr_words_after_segment_text_punctuation():
+    words = [
+        TranscriptWord(0.0, 0.3, "on"),
+        TranscriptWord(0.3, 0.6, "it's"),
+        TranscriptWord(0.6, 0.9, "really"),
+    ]
+    time = 1.2
+    opening = ["the", "platform", "changes", "how", "people", "think"]
+    for token in opening:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    argument = [f"argument{index}" for index in range(135)]
+    for token in argument:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    words.append(TranscriptWord(time, time + 0.25, "right"))
+    segment_text = (
+        "on it's really. the platform changes how people think. "
+        + " ".join(argument)
+        + " right."
+    )
+    transcript = [TranscriptSegment(0.0, time + 0.3, segment_text, tuple(words))]
+
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript, proposed_start=0.0, proposed_end=time + 0.25,
+    )
+
+    assert start == pytest.approx(1.2)
+    assert 35.0 <= end - start <= 60.0
+
+
+def test_sentence_aligner_uses_lowercase_words_after_a_real_speech_pause():
+    leading_words = (
+        TranscriptWord(0.0, 0.25, "this"),
+        TranscriptWord(0.25, 0.5, "is"),
+        TranscriptWord(0.5, 0.75, "an"),
+        TranscriptWord(0.75, 1.0, "unfinished"),
+    )
+    words = []
+    time = 1.65
+    for token in ["the", "platform", "changes", "how", "people", "think"]:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    argument = [f"thought{index}" for index in range(135)]
+    for token in argument:
+        words.append(TranscriptWord(time, time + 0.25, token))
+        time += 0.27
+    words.append(TranscriptWord(time, time + 0.25, "clearly."))
+    transcript = [
+        TranscriptSegment(0.0, 1.0, "this is an unfinished", leading_words),
+        TranscriptSegment(
+            1.65, time + 0.3, " ".join(word.text for word in words), tuple(words)
+        ),
+    ]
+
+    start, end = align_social_cut_to_sentence_boundaries(
+        transcript, proposed_start=0.0, proposed_end=time + 0.25,
+    )
+
+    assert start == pytest.approx(1.65)
+    assert 35.0 <= end - start <= 60.0
+
+
 def test_social_cut_hook_recovery_uses_aligned_words_outside_the_original_proposal():
     words = [TranscriptWord(0.0, 0.2, "the")]
 
@@ -696,7 +759,7 @@ def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
     words = [
         TranscriptWord(0.0, 0.2, "they"),
         TranscriptWord(0.25, 0.45, "bought"),
-        TranscriptWord(0.5, 0.8, "Paypal."),
+        TranscriptWord(0.5, 0.8, "Paypal"),
         TranscriptWord(0.85, 1.05, "com"),
         TranscriptWord(1.1, 1.3, "and"),
         TranscriptWord(1.35, 1.6, "they"),
@@ -719,8 +782,16 @@ def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
             token += "."
         words.append(TranscriptWord(time, time + 0.2, token))
         time += 0.23
+    transcript_text = (
+        "they bought Paypal.com and they were supposed to merge after the acquisition was announced. "
+        "The platform was designed to connect people and share meaningful conversations "
+        + " ".join(
+            f"topic{index}." if index == 129 else f"topic{index}"
+            for index in range(160)
+        )
+    )
     transcript = [TranscriptSegment(
-        0.0, words[-1].end, " ".join(word.text for word in words), tuple(words)
+        0.0, words[-1].end, transcript_text, tuple(words)
     )]
     start, end = align_social_cut_to_sentence_boundaries(
         transcript, proposed_start=0.6, proposed_end=words[-1].end
