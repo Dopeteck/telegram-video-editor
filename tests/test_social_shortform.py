@@ -678,7 +678,7 @@ def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
         words.append(TranscriptWord(time, time + 0.20, token))
         time += 0.23
     # Give the complete passage enough spoken material to meet the target duration.
-    for index in range(130):
+    for index in range(160):
         token = f"topic{index}"
         if index == 129:
             token += "."
@@ -688,7 +688,7 @@ def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
         0.0, words[-1].end, " ".join(word.text for word in words), tuple(words)
     )]
     start, end = align_social_cut_to_sentence_boundaries(
-        transcript, proposed_start=0.35, proposed_end=words[-1].end
+        transcript, proposed_start=0.6, proposed_end=words[-1].end
     )
     assert start > 1.5
     assert 35.0 <= end - start <= 60.0
