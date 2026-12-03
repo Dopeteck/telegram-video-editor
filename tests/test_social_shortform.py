@@ -827,6 +827,9 @@ def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
     class FakeVisualAnalysis:
         faces = ()
         scene_changes = ()
+        vision_status = "ok"
+        frames = ()
+        warnings = ()
 
         def planner_context(self):
             return {"visual_summary": "a clear talking-head frame"}
