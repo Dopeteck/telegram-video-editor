@@ -713,6 +713,8 @@ def test_campaign_aware_social_planner_sends_brief_and_runs_independent_audit(mo
     )
     assert len(calls) == 2
     assert "CAMPAIGN-AWARE SELECTION" in calls[0][0]
+    assert "The campaign brief, not generic virality" in calls[0][0]
+    assert "VIRAL-MOMENT SELECTION" not in calls[0][0]
     assert "Interpret explicit alternatives" in calls[0][0]
     assert "like/reaction buttons" in calls[0][0]
     assert "does NOT require the speaker to" in calls[0][0]
