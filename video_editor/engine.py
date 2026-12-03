@@ -1996,10 +1996,14 @@ def process_r2_clip(
     if visual_treatment not in {"auto", "standard", "podcast_monochrome"}:
         raise ValueError("visual_treatment must be auto, standard, or podcast_monochrome.")
 
-    if edit_preset not in {"standard", "social_shortform"}:
-        raise ValueError("edit_preset must be standard or social_shortform.")
+    if edit_preset not in {"standard", "social_shortform", "viral_shortform"}:
+        raise ValueError("edit_preset must be standard, social_shortform, or viral_shortform.")
     if edit_preset == "social_shortform":
         campaign_brief = validate_campaign_brief(campaign_brief)
+    elif edit_preset == "viral_shortform":
+        campaign_brief = ""
+
+    shortform_preset = edit_preset in {"social_shortform", "viral_shortform"}
 
     bucket = os.environ.get("R2_BUCKET", "telegram-video-clipper-uploads").strip()
     client = create_r2_client()
@@ -2017,30 +2021,31 @@ def process_r2_clip(
             transcript, language = transcribe_video(clip_path, whisper_model)
         else:
             transcript, language = [], None
-        if edit_preset == "social_shortform" and transcript:
+        if shortform_preset and transcript:
             # Correct the exact, high-confidence "click like headline(s)"
             # Whisper confusion before either cut selection or caption timing.
             transcript = correct_social_shortform_asr_phrases(transcript)
 
-        social_cut_manifest: dict[str, Any] | None = None
-        if edit_preset == "social_shortform":
+        shortform_cut_manifest: dict[str, Any] | None = None
+        shortform_source: Path | None = None
+        if shortform_preset:
             if not transcript:
-                raise RuntimeError("Tight social cut needs spoken dialogue; no usable speech was detected.")
-            if language and str(language).lower().split("-")[0] != "en":
+                raise RuntimeError("A 35–60 second short-form cut needs spoken dialogue; no usable speech was detected.")
+            if edit_preset == "social_shortform" and language and str(language).lower().split("-")[0] != "en":
                 raise RuntimeError(
-                    f"Tight social cut currently burns captions in the source language ({language}); "
+                    f"Tight campaign cut currently burns captions in the source language ({language}); "
                     "this preset requires English source speech for English captions."
                 )
-            social_cut = create_social_cut_plan(
+            shortform_cut = create_social_cut_plan(
                 transcript, source_details["duration"], model=model, ollama_url=ollama_url,
-                campaign_brief=campaign_brief,
+                campaign_brief=campaign_brief if edit_preset == "social_shortform" else "",
             )
             filler_words_removed_count = sum(
                 1 for segment in transcript for word in segment.words if _is_filler_word(word.text)
-                and social_cut.start <= word.start and word.end <= social_cut.end
+                and shortform_cut.start <= word.start and word.end <= shortform_cut.end
             )
             speech_ranges = build_speech_edit_ranges(
-                transcript, social_cut.start, social_cut.end,
+                transcript, shortform_cut.start, shortform_cut.end,
                 max_pause_seconds=0.85, retained_pause_seconds=0.18,
                 remove_fillers=True,
             )
@@ -2048,54 +2053,35 @@ def process_r2_clip(
             fillers_removed = True
             tightening_applied = True
             if compacted_duration < 35.0:
-                # Keep the AI-selected 40–60 second passage intact rather than
-                # over-tightening it below the requested short-form duration.
-                speech_ranges = [(social_cut.start, social_cut.end)]
-                compacted_duration = social_cut.end - social_cut.start
+                # Keep the AI-selected passage intact rather than shortening a
+                # complete thought below the short-form duration floor.
+                speech_ranges = [(shortform_cut.start, shortform_cut.end)]
+                compacted_duration = shortform_cut.end - shortform_cut.start
                 fillers_removed = False
                 tightening_applied = False
             if not 35.0 <= compacted_duration <= 60.0:
                 raise RuntimeError(
-                    f"The selected social cut would render to {compacted_duration:.1f}s; expected 35–60 seconds."
+                    f"The selected short-form cut would render to {compacted_duration:.1f}s; expected 35–60 seconds."
                 )
 
-            render_source = workdir / "input" / "social-shortform-source.mp4"
-            render_compacted_speech_video(clip_path, render_source, speech_ranges)
+            shortform_source = workdir / "input" / "shortform-source.mp4"
+            render_compacted_speech_video(clip_path, shortform_source, speech_ranges)
             transcript = remap_transcript_to_edit_ranges(
                 transcript, speech_ranges, remove_fillers=fillers_removed,
             )
-            details = probe_video(render_source)
+            details = probe_video(shortform_source)
             if not transcript:
                 raise RuntimeError("No captionable speech remained after tightening the selected passage.")
             if not 35.0 <= details["duration"] <= 60.0:
                 raise RuntimeError(
-                    f"Rendered social cut is {details['duration']:.1f}s; expected 35–60 seconds."
+                    f"Rendered short-form cut is {details['duration']:.1f}s; expected 35–60 seconds."
                 )
-            assets = []
-            visual_analysis = analyze_video(
-                render_source, details["duration"], model=vision_model, ollama_url=ollama_url
-            )
-            selected_visual_treatment = "standard" if visual_treatment == "auto" else visual_treatment
-            plan = EditPlan(
-                title=social_cut.focus[:100] or "Tight social cut",
-                broll_cues=(),
-                punch_ins=(),
-                callouts=(),
-                rejected_cues=(),
-                editorial_profile=EditorialProfile(
-                    content_type=social_cut.content_type,
-                    visual_mode="minimal",
-                    energy="high",
-                    rationale=social_cut.reason,
-                    visual_treatment=selected_visual_treatment,
-                ),
-                graphic_cues=(),
-            )
-            social_cut_manifest = {
-                **social_cut.to_dict(),
-                "campaign_brief": campaign_brief,
+            shortform_cut_manifest = {
+                **shortform_cut.to_dict(),
+                "selection_mode": "campaign" if edit_preset == "social_shortform" else "viral_moment",
+                "campaign_brief": campaign_brief if edit_preset == "social_shortform" else None,
                 "source_duration_seconds": round(source_details["duration"], 3),
-                "selected_source_duration_seconds": round(social_cut.end - social_cut.start, 3),
+                "selected_source_duration_seconds": round(shortform_cut.end - shortform_cut.start, 3),
                 "rendered_duration_seconds": round(details["duration"], 3),
                 "speech_ranges": [
                     {"start": round(range_start, 3), "end": round(range_end, 3)}
@@ -2105,12 +2091,39 @@ def process_r2_clip(
                 "sentence_boundaries_enforced": True,
                 "obvious_fillers_removed": fillers_removed,
                 "fillers_removed_count": filler_words_removed_count if fillers_removed else 0,
-                "visual_policy": "original source footage only; no B-roll, generated footage, logos, or watermark",
             }
-        else:
-            assets = load_broll_catalog(client, bucket, catalog_key)
+
+        if edit_preset == "social_shortform":
+            # Keep the existing campaign cut's deliberately minimal visual
+            # treatment and independent campaign relevance gate unchanged.
+            assets = []
             visual_analysis = analyze_video(
-                clip_path, details["duration"], model=vision_model, ollama_url=ollama_url
+                shortform_source, details["duration"], model=vision_model, ollama_url=ollama_url
+            )
+            selected_visual_treatment = "standard" if visual_treatment == "auto" else visual_treatment
+            plan = EditPlan(
+                title=shortform_cut_manifest["focus"][:100] or "Tight social cut",
+                broll_cues=(),
+                punch_ins=(),
+                callouts=(),
+                rejected_cues=(),
+                editorial_profile=EditorialProfile(
+                    content_type=shortform_cut_manifest["content_type"],
+                    visual_mode="minimal",
+                    energy="high",
+                    rationale=shortform_cut_manifest["reason"],
+                    visual_treatment=selected_visual_treatment,
+                ),
+                graphic_cues=(),
+            )
+        else:
+            # A viral short is cut first, then receives the same full editorial
+            # pass as a standard edit: rights-cleared B-roll, a subtle punch-in,
+            # transcript-grounded callouts/graphics and the chosen visual look.
+            assets = load_broll_catalog(client, bucket, catalog_key)
+            analysis_source = shortform_source if shortform_source is not None else clip_path
+            visual_analysis = analyze_video(
+                analysis_source, details["duration"], model=vision_model, ollama_url=ollama_url
             )
             plan = create_edit_plan(
                 transcript, details["duration"], assets, model=model, ollama_url=ollama_url,
@@ -2146,10 +2159,7 @@ def process_r2_clip(
                 raise RuntimeError(f"Selected B-roll asset download was empty: {asset.asset_id}")
             broll_paths[asset.asset_id] = path
 
-        if edit_preset == "social_shortform":
-            render_source = workdir / "input" / "social-shortform-source.mp4"
-        else:
-            render_source = clip_path
+        render_source = shortform_source if shortform_source is not None else clip_path
         portrait_reframe = {
             "applied": False, "reason": "standard treatment selected"
         }
@@ -2184,7 +2194,8 @@ def process_r2_clip(
             "edit_preset": edit_preset,
             "source_duration_seconds": round(source_details["duration"], 3),
             "duration_seconds": round(details["duration"], 3), "language": language,
-            "social_cut": social_cut_manifest,
+            "social_cut": shortform_cut_manifest if edit_preset == "social_shortform" else None,
+            "shortform_cut": shortform_cut_manifest,
             "model": model, "vision_model": vision_model,
             "visual_analysis": visual_analysis.to_dict(),
             "whisper_model": whisper_model, "title": plan.title,
@@ -2213,7 +2224,8 @@ def process_r2_clip(
         return {
             "source_key": clip_key, "output_key": output_key, "manifest_key": manifest_key,
             "title": plan.title, "edit_preset": edit_preset,
-            "social_cut": social_cut_manifest,
+            "social_cut": shortform_cut_manifest if edit_preset == "social_shortform" else None,
+            "shortform_cut": shortform_cut_manifest,
             "broll_count": len(plan.broll_cues),
             "punch_in_count": len(plan.punch_ins), "callout_count": len(plan.callouts),
             "graphic_count": len(plan.graphic_cues),
