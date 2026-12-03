@@ -35,7 +35,11 @@ def main() -> None:
     process.add_argument("--whisper-model", default="small")
     process.add_argument("--caption-mode", choices=("auto", "preserve", "force"), default="auto")
     process.add_argument("--visual-treatment", choices=("auto", "standard", "podcast_monochrome"), default="auto")
-    process.add_argument("--edit-preset", choices=("standard", "social_shortform"), default="standard")
+    process.add_argument(
+        "--edit-preset",
+        choices=("standard", "social_shortform", "viral_shortform"),
+        default="standard",
+    )
     process.add_argument(
         "--campaign-brief", default="",
         help="Plain-language campaign goal, audience, key messages, exclusions, and CTA.",

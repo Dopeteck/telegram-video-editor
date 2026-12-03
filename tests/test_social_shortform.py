@@ -1,4 +1,7 @@
 import json
+from pathlib import Path
+
+import video_editor.engine as engine
 import shutil
 import subprocess
 
@@ -493,6 +496,9 @@ def test_social_cut_planner_uses_local_ollama_and_validates_the_returned_json(mo
         prompt = json.loads(body["messages"][1]["content"])
         assert prompt["target_duration_seconds"] == {"minimum": 40, "maximum": 60}
         assert "The like button" in prompt["transcript"]
+        assert "VIRAL-MOMENT SELECTION" in body["messages"][0]["content"]
+        assert "strongest potentially shareable passage" in body["messages"][0]["content"]
+        assert prompt["campaign_brief"] is None
         return FakeResponse()
 
     monkeypatch.setattr("video_editor.engine.urllib.request.urlopen", fake_urlopen)
@@ -707,6 +713,8 @@ def test_campaign_aware_social_planner_sends_brief_and_runs_independent_audit(mo
     )
     assert len(calls) == 2
     assert "CAMPAIGN-AWARE SELECTION" in calls[0][0]
+    assert "The campaign brief, not generic virality" in calls[0][0]
+    assert "VIRAL-MOMENT SELECTION" not in calls[0][0]
     assert "Interpret explicit alternatives" in calls[0][0]
     assert "like/reaction buttons" in calls[0][0]
     assert "does NOT require the speaker to" in calls[0][0]
@@ -798,3 +806,128 @@ def test_sentence_aligner_rejects_split_domain_fragment_as_opening():
     )
     assert start > 1.5
     assert 35.0 <= end - start <= 60.0
+
+
+
+def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
+    transcript = _long_transcript()
+    client_calls = {"downloads": [], "uploads": [], "objects": []}
+    plan_calls = {}
+    rendered = {}
+
+    class FakeR2Client:
+        def download_file(self, bucket, key, path):
+            client_calls["downloads"].append((bucket, key))
+            Path(path).write_bytes(b"source")
+
+        def upload_file(self, path, bucket, key, ExtraArgs=None):
+            client_calls["uploads"].append((bucket, key, Path(path).read_bytes()))
+
+        def put_object(self, **kwargs):
+            client_calls["objects"].append(kwargs)
+
+    class FakeVisualAnalysis:
+        faces = ()
+        scene_changes = ()
+        vision_status = "ok"
+        frames = ()
+        warnings = ()
+
+        def planner_context(self):
+            return {"visual_summary": "a clear talking-head frame"}
+
+        def to_dict(self):
+            return {"vision_status": "ok", "frames": [{"summary": "speaker"}]}
+
+    monkeypatch.setattr(engine, "create_r2_client", lambda: FakeR2Client())
+    monkeypatch.setattr(
+        engine, "probe_video",
+        lambda path: {
+            "duration": 48.8 if Path(path).name == "shortform-source.mp4" else 120.0,
+            "has_audio": True,
+            "width": 1080,
+            "height": 1920,
+        },
+    )
+    monkeypatch.setattr(engine, "transcribe_video", lambda *args, **kwargs: (transcript, "en"))
+    monkeypatch.setattr(
+        engine, "create_social_cut_plan",
+        lambda rows, duration, **kwargs: (
+            plan_calls.update({
+                "source_duration": duration,
+                "campaign_brief": kwargs.get("campaign_brief"),
+            }) or engine.SocialCutPlan(
+                start=0.0, end=48.8, hook_quote="The like button changes",
+                focus="The surprising effect of a like button",
+                reason="A complete and shareable explanation with a clear payoff.",
+                content_type="education",
+            )
+        ),
+    )
+    monkeypatch.setattr(engine, "build_speech_edit_ranges", lambda *args, **kwargs: [(0.0, 48.8)])
+    monkeypatch.setattr(
+        engine, "render_compacted_speech_video",
+        lambda source, output, ranges: Path(output).write_bytes(b"short"),
+    )
+    monkeypatch.setattr(engine, "remap_transcript_to_edit_ranges", lambda rows, *args, **kwargs: rows)
+    monkeypatch.setattr(engine, "load_broll_catalog", lambda *args, **kwargs: [])
+    monkeypatch.setattr(engine, "analyze_video", lambda *args, **kwargs: FakeVisualAnalysis())
+
+    graphic = engine.GraphicCue(
+        start=4.0, end=7.0, kind="quote",
+        headline="The like button changes", detail="",
+        reason="Emphasise the exact opening idea",
+    )
+    visual_plan = engine.EditPlan(
+        title="The like button changes behaviour",
+        broll_cues=(),
+        punch_ins=(),
+        callouts=(),
+        editorial_profile=engine.EditorialProfile(
+            content_type="education", visual_mode="impact", energy="high",
+            rationale="The spoken moment carries a clear insight.",
+            visual_treatment="standard",
+        ),
+        graphic_cues=(graphic,),
+    )
+
+    def fake_create_edit_plan(rows, duration, assets, **kwargs):
+        plan_calls["full_visual_plan_duration"] = duration
+        plan_calls["visual_context"] = kwargs.get("visual_context")
+        return visual_plan
+
+    monkeypatch.setattr(engine, "create_edit_plan", fake_create_edit_plan)
+    monkeypatch.setattr(engine, "apply_face_focus", lambda cues, faces: cues)
+    monkeypatch.setattr(engine, "resolve_caption_policy", lambda *args, **kwargs: (True, "forced_new_captions"))
+
+    def fake_render_video(source, broll_paths, broll_cues, rows, output, **kwargs):
+        rendered["source"] = Path(source).name
+        rendered["graphics"] = kwargs.get("graphic_cues")
+        rendered["captions"] = kwargs.get("add_captions")
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        Path(output).write_bytes(b"edited")
+
+    monkeypatch.setattr(engine, "render_video", fake_render_video)
+
+    result = engine.process_r2_clip(
+        "jobs/job_123/long-highlight.mp4",
+        "viral-run-123",
+        edit_preset="viral_shortform",
+        caption_mode="force",
+        visual_treatment="standard",
+    )
+
+    assert plan_calls["source_duration"] == 120.0
+    assert plan_calls["campaign_brief"] == ""
+    assert plan_calls["full_visual_plan_duration"] == pytest.approx(48.8)
+    assert plan_calls["visual_context"]["visual_summary"]
+    assert rendered["source"] == "shortform-source.mp4"
+    assert rendered["graphics"] == [graphic]
+    assert rendered["captions"] is True
+    assert result["edit_preset"] == "viral_shortform"
+    assert result["duration_seconds"] == pytest.approx(48.8)
+    assert result["shortform_cut"]["selection_mode"] == "viral_moment"
+    assert result["social_cut"] is None
+    assert result["graphic_count"] == 1
+    assert client_calls["uploads"][0][1].startswith("edited/viral-run-123/")
+    assert client_calls["objects"][0]["Key"] == result["manifest_key"]
