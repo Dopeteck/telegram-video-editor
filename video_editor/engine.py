@@ -22,10 +22,7 @@ from .editorial import (
     detect_burned_in_captions,
     validate_editorial_cues,
 )
-from .visual import (
-    analyze_video, apply_face_focus, build_face_crop_x_expression,
-    detect_primary_content_band,
-)
+from .visual import analyze_video
 from .director import EditorialProfile, GraphicCue, validate_editorial_direction
 
 SUPPORTED_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}
@@ -59,7 +56,7 @@ Return JSON only:
 Rules:
 - B-roll: use only supplied catalogue IDs; never invent an asset. At most 2 cues, 2–8 seconds each, non-overlapping. Each cue MUST include an exact, contiguous transcript quote in "evidence". The quote must be spoken during that cue. Only select an asset when at least two distinctive words/concepts in the evidence also appear in its description or tags (or one highly distinctive 8+ character term). If the available footage does not clearly match, return no B-roll cue. Never use a merely mood-adjacent or generic shot.
 - Framing: keep the source camera framing fixed. NEVER propose punch-ins, zooms, face-tracking crops, or simulated camera movement. Natural cuts already present in the source are sufficient.
-- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode, an energy level, and a visual_treatment. Use podcast_monochrome ONLY for real podcast/interview footage with a visible speaking person and a viable portrait reframe; otherwise use standard. Podcast monochrome means a full-frame vertical speaker crop, grayscale with restrained contrast, compact uppercase outlined phrase captions, and minimal overlays. Do not propose B-roll, callouts, cards, or decorative graphics for this treatment.
+- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode, an energy level, and a visual_treatment. Use podcast_monochrome ONLY for real podcast/interview footage with a visible speaking person. Preserve any existing portrait canvas and its complete blurred-fill layout; for landscape input, contain the whole source inside a blurred 9:16 canvas. Never crop the speaker panel to fill the frame. Use grayscale with restrained contrast, compact uppercase phrase captions only when needed, and minimal overlays. Do not propose B-roll, callouts, cards, or decorative graphics for this treatment.
 - Graphic cues: choose at most 3 moments that genuinely benefit from a designed motion-graphic treatment. Each is 1.6–4.5 seconds, non-overlapping, and has a kind of impact, stat, quote, or step. The headline MUST be an exact contiguous phrase spoken during that exact time window. Optional detail must also be an exact spoken phrase at that time. A stat headline must contain a number or symbol that was actually spoken. Never invent statistics, labels presented as facts, or explanations. Use no graphic when the footage already communicates clearly.
 - Callouts: legacy simple emphasis only; choose at most 2, exact transcript phrases, 1.5–5 seconds. Do not duplicate a graphic cue or place one over a graphic cue.
 - Graphic cards are not subtitles. Keep the important subject visible and avoid covering source captions.
@@ -1632,8 +1629,8 @@ def build_filter_complex(
     filters = [f"[0:v]{treatment_filter}format=yuv420p[base0]"]
     current = "base0"
 
-    # Emphasis zooms affect the speaker footage first. Full-frame B-roll is
-    # composited afterwards so a punch-in never accidentally zooms a cutaway.
+    # Punch-ins remain supported by this low-level renderer for explicit/manual
+    # callers, but the automatic /edit production path removes them entirely.
     for index, cue in enumerate(active_punch_ins, start=1):
         start, end = f"{cue.start:.3f}", f"{cue.end:.3f}"
         zoom_width = math.ceil(width * cue.zoom / 2) * 2
