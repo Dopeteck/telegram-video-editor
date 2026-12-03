@@ -923,7 +923,7 @@ def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
         "jobs/job_123/long-highlight.mp4",
         "viral-run-123",
         edit_preset="viral_shortform",
-        caption_mode="force",
+        caption_mode="auto",
         visual_treatment="standard",
     )
 
