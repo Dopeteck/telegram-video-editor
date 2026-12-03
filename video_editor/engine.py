@@ -1090,12 +1090,6 @@ Rules:
 - Preserve the speaker's meaning and context. Do not invent words, claims, statistics, or framing.
 - Do not choose rage-bait, hate-farming, or misleading snippets. Do not make the speaker sound more extreme than they are.
 - Return one best option, not alternatives.
-When no campaign brief is supplied, this is a VIRAL-MOMENT selection: compare the whole transcript and
-choose the single strongest potentially shareable passage. Prioritise an immediate honest hook, a
-surprising or emotionally resonant/useful insight, a distinctive opinion or relatable tension, one
-clear standalone idea, and a memorable payoff. Prefer a specific moment over a generic summary.
-Do not select a passage merely because it occurs early or contains loud/emphatic language. Virality
-must come from the actual spoken content; never use rage-bait, misleading clipping, or invented claims.
 """
     if brief:
         system_prompt += """\nCAMPAIGN-AWARE SELECTION (MANDATORY):
@@ -1124,6 +1118,16 @@ set start and end to null, and explain why. NEVER choose an unrelated "best avai
 When suitable, return suitable=true and include a short focus and reason grounded in the words.
 The JSON MUST include a boolean "suitable" field. Set it false if no suitable passage exists.
 """
+    else:
+        system_prompt += """\nVIRAL-MOMENT SELECTION (MANDATORY):
+Compare the whole transcript and choose the single strongest potentially shareable passage.
+Prioritise an immediate honest hook, a surprising or emotionally resonant/useful insight, a
+distinctive opinion or relatable tension, one clear standalone idea, and a memorable payoff.
+Prefer a specific moment over a generic summary. Do not select a passage merely because it
+occurs early or contains loud/emphatic language. Virality must come from the actual spoken
+content; never use rage-bait, misleading clipping, or invented claims.
+"""
+
     request_body = {
         "model": model,
         "stream": False,
