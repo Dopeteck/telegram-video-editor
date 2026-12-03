@@ -71,6 +71,7 @@ def test_ffmpeg_renders_zoom_callout_karaoke_captions_and_preserves_audio(tmp_pa
         punch_ins=[PunchInCue(0.5, 2.5, 1.10, "Test emphasis")],
         callouts=[CalloutCue(1.0, 2.8, "A synthetic fact", "Test graphic")],
         add_captions=True,
+        opening_title="A static test title",
     )
     details = probe_video(output)
     assert details["width"] == 360
