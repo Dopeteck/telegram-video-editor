@@ -1059,7 +1059,7 @@ def create_social_cut_plan(
     timeout_seconds: int = 180,
     campaign_brief: str = "",
 ) -> SocialCutPlan:
-    """Ask the local editor for a complete short passage that serves the supplied campaign."""
+    """Select one complete 35–60 second campaign-relevant or viral passage."""
     if not transcript or not any(segment.words for segment in transcript):
         raise ValueError("Social short-form editing requires speech and word-level timestamps.")
 
@@ -1089,7 +1089,13 @@ Rules:
 - The hook_quote MUST be an exact contiguous spoken phrase from within the first 8 seconds of the selected passage.
 - Preserve the speaker's meaning and context. Do not invent words, claims, statistics, or framing.
 - Do not choose rage-bait, hate-farming, or misleading snippets. Do not make the speaker sound more extreme than they are.
-- Return one best option, not alternatives. When no campaign brief is supplied, choose the best general-purpose passage.
+- Return one best option, not alternatives.
+When no campaign brief is supplied, this is a VIRAL-MOMENT selection: compare the whole transcript and
+choose the single strongest potentially shareable passage. Prioritise an immediate honest hook, a
+surprising or emotionally resonant/useful insight, a distinctive opinion or relatable tension, one
+clear standalone idea, and a memorable payoff. Prefer a specific moment over a generic summary.
+Do not select a passage merely because it occurs early or contains loud/emphatic language. Virality
+must come from the actual spoken content; never use rage-bait, misleading clipping, or invented claims.
 """
     if brief:
         system_prompt += """\nCAMPAIGN-AWARE SELECTION (MANDATORY):
