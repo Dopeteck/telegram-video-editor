@@ -496,7 +496,7 @@ def test_social_cut_planner_uses_local_ollama_and_validates_the_returned_json(mo
         prompt = json.loads(body["messages"][1]["content"])
         assert prompt["target_duration_seconds"] == {"minimum": 40, "maximum": 60}
         assert "The like button" in prompt["transcript"]
-        assert "VIRAL-MOMENT selection" in body["messages"][0]["content"]
+        assert "VIRAL-MOMENT SELECTION" in body["messages"][0]["content"]
         assert "strongest potentially shareable passage" in body["messages"][0]["content"]
         assert prompt["campaign_brief"] is None
         return FakeResponse()
