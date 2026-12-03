@@ -1807,7 +1807,7 @@ def build_filter_complex(
 
     # A single static opening headline uses the existing blurred/safe upper
     # area on portrait podcast canvases. It never moves or changes the source crop.
-    safe_title = re.sub(r"\\s+", " ", str(opening_title or "")).strip()[:64]
+    safe_title = re.sub(r"\s+", " ", str(opening_title or "")).strip()[:64]
     if safe_title:
         title_text = _escape_drawtext(safe_title.upper())
         title_size = max(22, min(48, int(height * 0.030)))
@@ -2199,11 +2199,10 @@ def process_r2_clip(
             add_captions = bool(transcript)
             caption_decision = "forced_english_captions_for_social_shortform"
         else:
-            # Viral edits default to detecting/preserving burned-in subtitles
-            # instead of duplicating them; explicit standard-mode overrides still work.
-            effective_caption_mode = "auto" if edit_preset == "viral_shortform" else caption_mode
+            # Viral edits receive "auto" from Telegram by default, preserving
+            # existing subtitles. Explicit workflow overrides remain available.
             add_captions, caption_decision = resolve_caption_policy(
-                effective_caption_mode, render_source, details["duration"],
+                caption_mode, render_source, details["duration"],
                 has_transcript=bool(transcript),
             )
         output_name = f"{clip_path.stem}.edited.mp4"
