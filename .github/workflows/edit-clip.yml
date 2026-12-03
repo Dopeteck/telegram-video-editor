@@ -40,15 +40,16 @@ on:
           - standard
           - podcast_monochrome
       edit_preset:
-        description: "Editing goal: preserve the clip or select a focused 35–60 second social cut"
+        description: "Edit the full clip, select a campaign cut, or auto-select the strongest viral moment (35–60s)"
         required: false
         default: "standard"
         type: choice
         options:
           - standard
           - social_shortform
+          - viral_shortform
       campaign_brief:
-        description: "Required for social_shortform. Describe campaign goal, audience, key messages, exclusions, and CTA."
+        description: "Required only for social_shortform. Describe campaign goal, audience, key messages, exclusions, and CTA."
         required: false
         type: string
 
