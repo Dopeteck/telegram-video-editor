@@ -71,6 +71,7 @@ def test_ffmpeg_renders_zoom_callout_karaoke_captions_and_preserves_audio(tmp_pa
         punch_ins=[PunchInCue(0.5, 2.5, 1.10, "Test emphasis")],
         callouts=[CalloutCue(1.0, 2.8, "A synthetic fact", "Test graphic")],
         add_captions=True,
+        opening_title="A static test title",
     )
     details = probe_video(output)
     assert details["width"] == 360
@@ -175,7 +176,7 @@ def test_podcast_caption_style_uses_uppercase_phrase_beats_without_karaoke(tmp_p
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
-def test_podcast_portrait_reframe_detects_real_band_and_renders_9x16(tmp_path):
+def test_podcast_portrait_preserves_existing_blur_filled_portrait_canvas(tmp_path):
     from video_editor.engine import prepare_podcast_portrait
     from video_editor.visual import FaceObservation
 
@@ -193,20 +194,59 @@ def test_podcast_portrait_reframe_detects_real_band_and_renders_9x16(tmp_path):
     )
     faces = [
         FaceObservation(0.0, 0.55, 0.50, 0.12, 0.18),
-        FaceObservation(0.1, 0.54, 0.50, 0.12, 0.18),
-        FaceObservation(0.2, 0.56, 0.50, 0.12, 0.18),
         FaceObservation(0.8, 0.34, 0.50, 0.12, 0.18),
-        FaceObservation(0.9, 0.35, 0.50, 0.12, 0.18),
-        FaceObservation(1.0, 0.34, 0.50, 0.12, 0.18),
         FaceObservation(1.5, 0.55, 0.50, 0.12, 0.18),
-        FaceObservation(1.6, 0.56, 0.50, 0.12, 0.18),
-        FaceObservation(1.7, 0.55, 0.50, 0.12, 0.18),
     ]
     rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
+
+    # The complete portrait canvas already includes a foreground band and
+    # blurred fill. Never crop that band into a new, enlarged speaker shot.
+    assert rendered == source
+    assert manifest["applied"] is False
+    assert "preserved the complete existing 9:16 canvas" in manifest["reason"]
+    assert manifest["speaker_tracking"] == "disabled; fixed source framing"
+    assert manifest["face_observations_used"] == 0
+    details = probe_video(source)
+    assert details["width"] == 360
+    assert details["height"] == 640
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
+def test_landscape_podcast_is_contained_in_blurred_portrait_canvas_without_crop_tracking(tmp_path):
+    from video_editor.engine import prepare_podcast_portrait
+
+    source = tmp_path / "landscape-source.mp4"
+    output = tmp_path / "fixed-portrait.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=12:duration=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-shortest", str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    rendered, manifest = prepare_podcast_portrait(source, output, (), 2.0)
     assert rendered == output
     assert manifest["applied"] is True
-    assert manifest["face_observations_used"] == len(faces)
+    assert manifest["speaker_tracking"] == "disabled; fixed full-source framing"
     details = probe_video(output)
-    assert details["width"] == 720
-    assert details["height"] == 1280
+    assert details["width"] == 1080
+    assert details["height"] == 1920
+    assert details["has_audio"] is True
     assert 1.9 <= details["duration"] <= 2.1
+
+
+def test_viral_opening_title_is_static_and_does_not_create_a_zoom():
+    graph = build_filter_complex(
+        [], 1080, 1920,
+        include_captions=False,
+        opening_title="Why apps keep you scrolling",
+    )
+    assert "WHY APPS KEEP YOU SCROLLING" in graph
+    assert "box=1:boxcolor=black@0.68" in graph
+    assert "enable='between(t,0,2.8)'" in graph
+    assert "scale=" not in graph
+    assert "zoom" not in graph

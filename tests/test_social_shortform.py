@@ -864,7 +864,10 @@ def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr(engine, "build_speech_edit_ranges", lambda *args, **kwargs: [(0.0, 48.8)])
+    def unexpected_speech_compaction(*args, **kwargs):
+        raise AssertionError("viral_shortform must preserve continuous source timing and natural pauses")
+
+    monkeypatch.setattr(engine, "build_speech_edit_ranges", unexpected_speech_compaction)
     monkeypatch.setattr(
         engine, "render_compacted_speech_video",
         lambda source, output, ranges: Path(output).write_bytes(b"short"),
@@ -881,7 +884,7 @@ def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
     visual_plan = engine.EditPlan(
         title="The like button changes behaviour",
         broll_cues=(),
-        punch_ins=(),
+        punch_ins=(engine.PunchInCue(5.0, 8.0, 1.08, "AI requested emphasis"),),
         callouts=(),
         editorial_profile=engine.EditorialProfile(
             content_type="education", visual_mode="impact", energy="high",
@@ -897,13 +900,20 @@ def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
         return visual_plan
 
     monkeypatch.setattr(engine, "create_edit_plan", fake_create_edit_plan)
-    monkeypatch.setattr(engine, "apply_face_focus", lambda cues, faces: cues)
-    monkeypatch.setattr(engine, "resolve_caption_policy", lambda *args, **kwargs: (True, "forced_new_captions"))
+    caption_calls = []
+
+    def fake_caption_policy(mode, *args, **kwargs):
+        caption_calls.append(mode)
+        return False, "existing_burned_in_captions_detected"
+
+    monkeypatch.setattr(engine, "resolve_caption_policy", fake_caption_policy)
 
     def fake_render_video(source, broll_paths, broll_cues, rows, output, **kwargs):
         rendered["source"] = Path(source).name
         rendered["graphics"] = kwargs.get("graphic_cues")
         rendered["captions"] = kwargs.get("add_captions")
+        rendered["punch_ins"] = kwargs.get("punch_ins")
+        rendered["opening_title"] = kwargs.get("opening_title")
         Path(output).parent.mkdir(parents=True, exist_ok=True)
         Path(output).write_bytes(b"edited")
 
@@ -913,7 +923,7 @@ def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
         "jobs/job_123/long-highlight.mp4",
         "viral-run-123",
         edit_preset="viral_shortform",
-        caption_mode="force",
+        caption_mode="auto",
         visual_treatment="standard",
     )
 
@@ -923,7 +933,13 @@ def test_viral_shortform_trims_then_runs_the_full_visual_editor(monkeypatch):
     assert plan_calls["visual_context"]["visual_summary"]
     assert rendered["source"] == "shortform-source.mp4"
     assert rendered["graphics"] == [graphic]
-    assert rendered["captions"] is True
+    assert rendered["captions"] is False
+    assert caption_calls == ["auto"]
+    assert rendered["punch_ins"] == []
+    assert rendered["opening_title"] == "The like button changes behaviour"
+    assert result["framing_policy"] == "static_source_framing_no_zoom_no_face_tracking"
+    assert result["shortform_cut"]["long_pauses_compacted"] is False
+    assert result["shortform_cut"]["obvious_fillers_removed"] is False
     assert result["edit_preset"] == "viral_shortform"
     assert result["duration_seconds"] == pytest.approx(48.8)
     assert result["shortform_cut"]["selection_mode"] == "viral_moment"
