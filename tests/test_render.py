@@ -337,3 +337,58 @@ def test_create_edit_plan_allows_slow_cpu_ollama_and_reports_timeout(monkeypatch
     transcript = [SimpleNamespace(start=0.0, end=1.0, text="The speaker explains the point.")]
     with pytest.raises(RuntimeError, match="did not return within 900 seconds"):
         engine.create_edit_plan(transcript, 1.0, [])
+
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
+def test_podcast_portrait_falls_back_when_face_headroom_does_not_fit_panel(tmp_path):
+    from video_editor.engine import prepare_podcast_portrait
+    from video_editor.visual import FaceObservation
+
+    source = tmp_path / "embedded-landscape.mp4"
+    output = tmp_path / "unsafe-vertical-face-crop.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=2",
+            "-vf", "pad=360:640:0:220:color=black",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    # The detected face centre is in the panel, but the full face/head box
+    # plus margin would cross the panel's top and bottom boundaries.
+    faces = [FaceObservation(0.5, 0.55, 0.50, 0.05, 0.60)]
+    rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
+
+    assert rendered == source
+    assert manifest["applied"] is False
+    assert manifest["safe_face_crop"] is True
+    assert manifest["vertical_face_bounds_checked"] is True
+    assert "preserved the complete original portrait canvas" in manifest["reason"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
+def test_native_portrait_with_narrow_texture_band_is_preserved_unchanged(tmp_path):
+    source = tmp_path / "native-portrait.mp4"
+    output = tmp_path / "must-stay-native-portrait.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=360x640:r=12:d=2",
+            "-f", "lavfi", "-i", "color=c=gray:s=360x143:r=12:d=2,noise=alls=80:allf=t+u:all_seed=7",
+            "-filter_complex", "[0:v][1:v]overlay=0:248[v]",
+            "-map", "[v]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    from video_editor.engine import prepare_podcast_portrait
+
+    rendered, manifest = prepare_podcast_portrait(source, output, (), 2.0)
+
+    assert rendered == source
+    assert manifest["applied"] is False
+    assert "preserved source framing" in manifest["reason"]
