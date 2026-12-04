@@ -244,14 +244,20 @@ def _extract_samples_and_faces(
                 minSize=(max(24, int(frame.shape[1] * 0.035)), max(24, int(frame.shape[0] * 0.035))),
             )
             if len(rectangles):
-                x, y, face_width, face_height = max(
-                    rectangles, key=lambda rect: int(rect[2]) * int(rect[3])
-                )
+                # Keep the union of every detected face, not just the largest
+                # one. A portrait crop must contain all visible speakers or
+                # fall back to a full-source canvas.
                 frame_height, frame_width = frame.shape[:2]
+                left = min(int(rect[0]) for rect in rectangles)
+                top = min(int(rect[1]) for rect in rectangles)
+                right = max(int(rect[0]) + int(rect[2]) for rect in rectangles)
+                bottom = max(int(rect[1]) + int(rect[3]) for rect in rectangles)
+                face_width = max(1, right - left)
+                face_height = max(1, bottom - top)
                 faces.append(FaceObservation(
                     timestamp=float(timestamp),
-                    x=max(0.0, min(1.0, (float(x) + float(face_width) / 2) / frame_width)),
-                    y=max(0.0, min(1.0, (float(y) + float(face_height) / 2) / frame_height)),
+                    x=max(0.0, min(1.0, (float(left) + float(right)) / 2 / frame_width)),
+                    y=max(0.0, min(1.0, (float(top) + float(bottom)) / 2 / frame_height)),
                     width=max(0.0, min(1.0, float(face_width) / frame_width)),
                     height=max(0.0, min(1.0, float(face_height) / frame_height)),
                 ))
@@ -500,29 +506,72 @@ def detect_primary_content_band(
     return source_top, source_band_height
 
 
+def _face_safe_crop_left(
+    observation: FaceObservation,
+    frame_width: int,
+    crop_width: int,
+    *,
+    padding_fraction: float = 0.25,
+    minimum_padding: int = 12,
+) -> int | None:
+    """Return a crop-left coordinate that contains the complete detected face box.
+
+    A None result means the proposed 9:16 crop cannot safely contain the face
+    (or the combined visible-speaker box) with a little breathing room.
+    """
+    if frame_width <= 0 or crop_width <= 0 or observation.width <= 0:
+        return None
+    max_left = max(0, frame_width - crop_width)
+    centre = float(observation.x) * frame_width
+    half_width = float(observation.width) * frame_width / 2
+    padding = max(float(minimum_padding), half_width * padding_fraction)
+    face_left = max(0.0, centre - half_width - padding)
+    face_right = min(float(frame_width), centre + half_width + padding)
+    if face_right - face_left > crop_width:
+        return None
+
+    # crop_left must be no greater than face_left, and crop_right must reach
+    # face_right. Round inward so the safety margin is not lost to rounding.
+    lower = max(0, int(face_right - crop_width) + (1 if (face_right - crop_width) % 1 else 0))
+    upper = min(max_left, int(face_left))
+    if lower > upper:
+        return None
+    desired = int(round(centre - crop_width / 2))
+    return max(lower, min(upper, desired))
+
+
 def build_face_crop_x_expression(
     observations: Sequence[FaceObservation],
     frame_width: int,
     crop_width: int,
     *,
     min_shift: float = 0.10,
-) -> str:
-    """Build a stable, piecewise crop position that follows real speaker changes."""
+) -> str | None:
+    """Build a stable crop expression, but only when every sampled face fits.
+
+    The full detected face bounding box (including all simultaneously visible
+    speakers, represented as a union) must fit inside the crop with margin.
+    Returning None tells the caller to preserve/contain the full source instead
+    of guessing a centre crop that could cut off a speaker.
+    """
     max_left = max(0, frame_width - crop_width)
     if max_left == 0 or not observations:
-        return str(max_left // 2)
+        return None
 
     ordered = sorted(
-        (item for item in observations if 0.0 <= item.x <= 1.0),
+        (item for item in observations if 0.0 <= item.x <= 1.0 and item.width > 0.0),
         key=lambda item: item.timestamp,
     )
     if not ordered:
-        return str(max_left // 2)
+        return None
 
-    positions = [
-        max(0, min(max_left, round(item.x * frame_width - crop_width / 2)))
-        for item in ordered
-    ]
+    positions: list[int] = []
+    for item in ordered:
+        position = _face_safe_crop_left(item, frame_width, crop_width)
+        if position is None:
+            return None
+        positions.append(position)
+
     states: list[tuple[float, int]] = [(ordered[0].timestamp, positions[0])]
     current = positions[0]
     index = 1
