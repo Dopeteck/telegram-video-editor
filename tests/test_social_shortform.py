@@ -487,7 +487,7 @@ def test_social_cut_planner_uses_local_ollama_and_validates_the_returned_json(mo
         "score": 9,
         "opening_quote": "The like button changes word4 word5",
         "development_quote": "word20 word21 word22 word23 word24 word25 word26 word27",
-        "payoff_quote": "word42 word43 word44 word45 word46 word47.",
+        "payoff_quote": "word41 word42 word43 word44 word45 word46",
         "explanation": "The opening identifies the topic, the middle explains it, and the ending resolves the point.",
     }
     calls = []
