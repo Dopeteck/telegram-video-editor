@@ -176,7 +176,7 @@ def test_podcast_caption_style_uses_uppercase_phrase_beats_without_karaoke(tmp_p
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
-def test_podcast_portrait_preserves_existing_blur_filled_portrait_canvas(tmp_path):
+def test_podcast_portrait_expands_sharp_speaker_band_to_full_frame_and_tracks_speaker_changes(tmp_path):
     from video_editor.engine import prepare_podcast_portrait
     from video_editor.visual import FaceObservation
 
@@ -194,29 +194,35 @@ def test_podcast_portrait_preserves_existing_blur_filled_portrait_canvas(tmp_pat
     )
     faces = [
         FaceObservation(0.0, 0.55, 0.50, 0.12, 0.18),
+        FaceObservation(0.1, 0.54, 0.50, 0.12, 0.18),
+        FaceObservation(0.2, 0.56, 0.50, 0.12, 0.18),
         FaceObservation(0.8, 0.34, 0.50, 0.12, 0.18),
+        FaceObservation(0.9, 0.35, 0.50, 0.12, 0.18),
+        FaceObservation(1.0, 0.34, 0.50, 0.12, 0.18),
         FaceObservation(1.5, 0.55, 0.50, 0.12, 0.18),
+        FaceObservation(1.6, 0.56, 0.50, 0.12, 0.18),
+        FaceObservation(1.7, 0.55, 0.50, 0.12, 0.18),
     ]
     rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
 
-    # The complete portrait canvas already includes a foreground band and
-    # blurred fill. Never crop that band into a new, enlarged speaker shot.
-    assert rendered == source
-    assert manifest["applied"] is False
-    assert "preserved the complete existing 9:16 canvas" in manifest["reason"]
-    assert manifest["speaker_tracking"] == "disabled; fixed source framing"
-    assert manifest["face_observations_used"] == 0
-    details = probe_video(source)
-    assert details["width"] == 360
-    assert details["height"] == 640
+    assert rendered == output
+    assert manifest["applied"] is True
+    assert "sharp speaker panel" in manifest["reason"]
+    assert manifest["speaker_tracking"] == "stable face-position changes; fixed crop size; no zoom"
+    assert manifest["face_observations_used"] == len(faces)
+    assert manifest["source_band_y"] > 0
+    details = probe_video(output)
+    assert details["width"] == 720
+    assert details["height"] == 1280
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
-def test_landscape_podcast_is_contained_in_blurred_portrait_canvas_without_crop_tracking(tmp_path):
+def test_landscape_podcast_uses_full_frame_vertical_crop_instead_of_blurred_pillarbox(tmp_path):
     from video_editor.engine import prepare_podcast_portrait
+    from video_editor.visual import FaceObservation
 
     source = tmp_path / "landscape-source.mp4"
-    output = tmp_path / "fixed-portrait.mp4"
+    output = tmp_path / "speaker-fullframe.mp4"
     subprocess.run(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
@@ -228,13 +234,19 @@ def test_landscape_podcast_is_contained_in_blurred_portrait_canvas_without_crop_
         check=True,
         capture_output=True,
     )
-    rendered, manifest = prepare_podcast_portrait(source, output, (), 2.0)
+    faces = [
+        FaceObservation(0.0, 0.32, 0.45, 0.12, 0.18),
+        FaceObservation(0.5, 0.33, 0.45, 0.12, 0.18),
+        FaceObservation(1.0, 0.32, 0.45, 0.12, 0.18),
+    ]
+    rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
     assert rendered == output
     assert manifest["applied"] is True
-    assert manifest["speaker_tracking"] == "disabled; fixed full-source framing"
+    assert manifest["speaker_tracking"] == "stable face-position changes; fixed crop size; no zoom"
+    assert manifest["face_observations_used"] == len(faces)
     details = probe_video(output)
-    assert details["width"] == 1080
-    assert details["height"] == 1920
+    assert details["width"] == 720
+    assert details["height"] == 1280
     assert details["has_audio"] is True
     assert 1.9 <= details["duration"] <= 2.1
 
