@@ -544,15 +544,12 @@ def build_face_crop_x_expression(
     observations: Sequence[FaceObservation],
     frame_width: int,
     crop_width: int,
-    *,
-    min_shift: float = 0.10,
 ) -> str | None:
-    """Build a stable crop expression, but only when every sampled face fits.
+    """Build a piecewise crop that contains every sampled face box with margin.
 
-    The full detected face bounding box (including all simultaneously visible
-    speakers, represented as a union) must fit inside the crop with margin.
-    Returning None tells the caller to preserve/contain the full source instead
-    of guessing a centre crop that could cut off a speaker.
+    Each sampled position is retained so a brief speaker change cannot be
+    silently ignored by the crop. If any observed face box cannot fit, the
+    caller must fall back to the complete source instead of guessing.
     """
     max_left = max(0, frame_width - crop_width)
     if max_left == 0 or not observations:
@@ -572,20 +569,16 @@ def build_face_crop_x_expression(
             return None
         positions.append(position)
 
-    states: list[tuple[float, int]] = [(ordered[0].timestamp, positions[0])]
-    current = positions[0]
-    index = 1
-    while index < len(ordered) - 1:
-        candidate = int(round((positions[index] + positions[index + 1]) / 2))
-        stable = abs(positions[index + 1] - positions[index]) / max(1, frame_width) <= 0.09
-        changed = abs(candidate - current) / max(1, frame_width) >= min_shift
-        if stable and changed:
-            switch_at = (float(ordered[index - 1].timestamp) + float(ordered[index].timestamp)) / 2
-            states.append((switch_at, candidate))
-            current = candidate
-            index += 2
-        else:
-            index += 1
+    # Switch halfway between observations. This follows a speaker after a
+    # camera cut instead of holding the first crop through a later face change.
+    states: list[tuple[float, int]] = [(float(ordered[0].timestamp), positions[0])]
+    for index in range(1, len(ordered)):
+        if positions[index] == positions[index - 1]:
+            continue
+        switch_at = (
+            float(ordered[index - 1].timestamp) + float(ordered[index].timestamp)
+        ) / 2
+        states.append((switch_at, positions[index]))
 
     expression = str(states[-1][1])
     for state_index in range(len(states) - 1, 0, -1):
