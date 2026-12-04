@@ -279,7 +279,7 @@ def test_face_crop_expression_switches_between_persistent_speaker_positions():
     assert expression.count("if(lt(t") == 2
     assert r"\," in expression
     assert "434" in expression
-    assert "212" in expression
+    assert "207" in expression
 
 
 def test_detect_primary_content_band_finds_sharp_foreground_not_blurred_padding(tmp_path):

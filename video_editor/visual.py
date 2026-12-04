@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import subprocess
 import urllib.error
@@ -244,14 +245,20 @@ def _extract_samples_and_faces(
                 minSize=(max(24, int(frame.shape[1] * 0.035)), max(24, int(frame.shape[0] * 0.035))),
             )
             if len(rectangles):
-                x, y, face_width, face_height = max(
-                    rectangles, key=lambda rect: int(rect[2]) * int(rect[3])
-                )
+                # Keep the union of every detected face, not just the largest
+                # one. A portrait crop must contain all visible speakers or
+                # fall back to a full-source canvas.
                 frame_height, frame_width = frame.shape[:2]
+                left = min(int(rect[0]) for rect in rectangles)
+                top = min(int(rect[1]) for rect in rectangles)
+                right = max(int(rect[0]) + int(rect[2]) for rect in rectangles)
+                bottom = max(int(rect[1]) + int(rect[3]) for rect in rectangles)
+                face_width = max(1, right - left)
+                face_height = max(1, bottom - top)
                 faces.append(FaceObservation(
                     timestamp=float(timestamp),
-                    x=max(0.0, min(1.0, (float(x) + float(face_width) / 2) / frame_width)),
-                    y=max(0.0, min(1.0, (float(y) + float(face_height) / 2) / frame_height)),
+                    x=max(0.0, min(1.0, (float(left) + float(right)) / 2 / frame_width)),
+                    y=max(0.0, min(1.0, (float(top) + float(bottom)) / 2 / frame_height)),
                     width=max(0.0, min(1.0, float(face_width) / frame_width)),
                     height=max(0.0, min(1.0, float(face_height) / frame_height)),
                 ))
@@ -500,43 +507,99 @@ def detect_primary_content_band(
     return source_top, source_band_height
 
 
+def _face_safe_crop_bounds(
+    observation: FaceObservation,
+    frame_width: int,
+    crop_width: int,
+    *,
+    padding_fraction: float = 0.25,
+    minimum_padding: int = 12,
+) -> tuple[int, int] | None:
+    """Return the allowed crop-left interval that fully contains the face box."""
+    if frame_width <= 0 or crop_width <= 0 or observation.width <= 0:
+        return None
+    max_left = max(0, frame_width - crop_width)
+    centre = float(observation.x) * frame_width
+    half_width = float(observation.width) * frame_width / 2
+    padding = max(float(minimum_padding), half_width * padding_fraction)
+    face_left = max(0.0, centre - half_width - padding)
+    face_right = min(float(frame_width), centre + half_width + padding)
+    if face_right - face_left > crop_width:
+        return None
+
+    lower = max(0, math.ceil(face_right - crop_width))
+    upper = min(max_left, math.floor(face_left))
+    if lower > upper:
+        return None
+    return lower, upper
+
+
+def _face_safe_crop_left(
+    observation: FaceObservation,
+    frame_width: int,
+    crop_width: int,
+    *,
+    padding_fraction: float = 0.25,
+    minimum_padding: int = 12,
+) -> int | None:
+    """Return a centred crop-left coordinate that contains the complete face box."""
+    bounds = _face_safe_crop_bounds(
+        observation, frame_width, crop_width,
+        padding_fraction=padding_fraction,
+        minimum_padding=minimum_padding,
+    )
+    if bounds is None:
+        return None
+    lower, upper = bounds
+    desired = int(round(float(observation.x) * frame_width - crop_width / 2))
+    return max(lower, min(upper, desired))
+
+
 def build_face_crop_x_expression(
     observations: Sequence[FaceObservation],
     frame_width: int,
     crop_width: int,
-    *,
-    min_shift: float = 0.10,
-) -> str:
-    """Build a stable, piecewise crop position that follows real speaker changes."""
+) -> str | None:
+    """Build a crop expression that keeps every sampled face box fully visible.
+
+    The crop remains fixed while its current position still contains the face.
+    It moves only when the next sampled face box would otherwise be clipped.
+    If any observed face box cannot fit, the caller must preserve/contain the
+    complete source instead of guessing a crop.
+    """
     max_left = max(0, frame_width - crop_width)
     if max_left == 0 or not observations:
-        return str(max_left // 2)
+        return None
 
     ordered = sorted(
-        (item for item in observations if 0.0 <= item.x <= 1.0),
+        (item for item in observations if 0.0 <= item.x <= 1.0 and item.width > 0.0),
         key=lambda item: item.timestamp,
     )
     if not ordered:
-        return str(max_left // 2)
+        return None
 
-    positions = [
-        max(0, min(max_left, round(item.x * frame_width - crop_width / 2)))
-        for item in ordered
-    ]
-    states: list[tuple[float, int]] = [(ordered[0].timestamp, positions[0])]
-    current = positions[0]
-    index = 1
-    while index < len(ordered) - 1:
-        candidate = int(round((positions[index] + positions[index + 1]) / 2))
-        stable = abs(positions[index + 1] - positions[index]) / max(1, frame_width) <= 0.09
-        changed = abs(candidate - current) / max(1, frame_width) >= min_shift
-        if stable and changed:
-            switch_at = (float(ordered[index - 1].timestamp) + float(ordered[index].timestamp)) / 2
-            states.append((switch_at, candidate))
-            current = candidate
-            index += 2
-        else:
-            index += 1
+    first_position = _face_safe_crop_left(ordered[0], frame_width, crop_width)
+    if first_position is None:
+        return None
+    states: list[tuple[float, int]] = [(float(ordered[0].timestamp), first_position)]
+    current = first_position
+
+    for index in range(1, len(ordered)):
+        bounds = _face_safe_crop_bounds(ordered[index], frame_width, crop_width)
+        if bounds is None:
+            return None
+        lower, upper = bounds
+        if lower <= current <= upper:
+            continue
+
+        # Move only when the current crop would cut the next observed face.
+        desired = int(round(float(ordered[index].x) * frame_width - crop_width / 2))
+        target = max(lower, min(upper, desired))
+        switch_at = (
+            float(ordered[index - 1].timestamp) + float(ordered[index].timestamp)
+        ) / 2
+        states.append((switch_at, target))
+        current = target
 
     expression = str(states[-1][1])
     for state_index in range(len(states) - 1, 0, -1):
