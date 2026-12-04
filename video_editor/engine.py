@@ -1009,7 +1009,7 @@ Rules:
         score = float(assessment.get("score", 0))
     except (TypeError, ValueError):
         score = 0.0
-    explanation = re.sub(r"\\s+", " ", str(assessment.get("explanation") or "").strip())[:600]
+    explanation = re.sub(r"\s+", " ", str(assessment.get("explanation") or "").strip())[:600]
 
     duration = plan.end - plan.start
     opening_range = (plan.start - 0.25, min(plan.end, plan.start + 8.0) + 0.25)
@@ -1030,7 +1030,7 @@ Rules:
     quote_windows: list[tuple[float, float]] = []
     errors: list[str] = []
     for field, minimum_words, (low, high), near in quote_specs:
-        quote = re.sub(r"\\s+", " ", str(assessment.get(field) or "")).strip()
+        quote = re.sub(r"\s+", " ", str(assessment.get(field) or "")).strip()
         tokens = re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", quote.casefold())
         if len(tokens) < minimum_words:
             errors.append(f"{field} must contain at least {minimum_words} exact spoken words")
