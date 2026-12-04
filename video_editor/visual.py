@@ -398,10 +398,12 @@ def detect_primary_content_band(
     sample_count: int = 7,
     analysis_width: int = 360,
 ) -> tuple[int, int] | None:
-    """Detect a sharp landscape-video band embedded in a blurred portrait canvas.
+    """Detect a genuine landscape panel inside a blurred portrait canvas.
 
-    Returns the trimmed (top, height) of the real foreground footage, not the
-    blurred duplicate background. Native portrait clips return None.
+    The detector is deliberately conservative: it runs only on portrait
+    sources and accepts only a detected panel with a plausible landscape
+    aspect ratio. Local changes in texture inside a normal portrait shot are
+    not sufficient evidence of an inset panel.
     """
     if duration <= 0 or sample_count < 3:
         return None
@@ -414,8 +416,15 @@ def detect_primary_content_band(
     capture = cv2.VideoCapture(str(video_path))
     if not capture.isOpened():
         raise RuntimeError(f"OpenCV could not open video: {video_path}")
+
+    source_frame_width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+    source_frame_height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    source_ratio = source_frame_width / max(1, source_frame_height)
+    if source_frame_width <= 0 or source_frame_height <= 0 or source_ratio >= 0.80:
+        capture.release()
+        return None
+
     profiles = []
-    source_frame_height = 0
     try:
         for timestamp in np.linspace(duration * 0.10, duration * 0.90, sample_count):
             capture.set(cv2.CAP_PROP_POS_MSEC, float(timestamp) * 1000)
@@ -423,6 +432,7 @@ def detect_primary_content_band(
             if not ok or frame is None:
                 continue
             original_height, original_width = frame.shape[:2]
+            source_frame_width = original_width
             source_frame_height = original_height
             if original_height <= 0 or original_width <= 0:
                 continue
@@ -504,6 +514,15 @@ def detect_primary_content_band(
     scale = source_frame_height / float(height)
     source_top = max(0, round(top * scale))
     source_band_height = max(2, round((bottom - top) * scale))
+
+    # A full-width landscape panel in a portrait canvas normally has an
+    # aspect ratio close to 16:9. The earlier detector accepted narrow
+    # texture-rich strips (including ordinary speaker detail), then enlarged
+    # them into a severe close-up. Reject those ambiguous shapes.
+    panel_aspect_ratio = source_frame_width / float(source_band_height)
+    if not 1.20 <= panel_aspect_ratio <= 2.20:
+        return None
+
     return source_top, source_band_height
 
 
@@ -522,8 +541,11 @@ def _face_safe_crop_bounds(
     centre = float(observation.x) * frame_width
     half_width = float(observation.width) * frame_width / 2
     padding = max(float(minimum_padding), half_width * padding_fraction)
-    face_left = max(0.0, centre - half_width - padding)
-    face_right = min(float(frame_width), centre + half_width + padding)
+    face_left = centre - half_width - padding
+    face_right = centre + half_width + padding
+    # Do not silently discard the required safety margin at the source edge.
+    if face_left < 0.0 or face_right > float(frame_width):
+        return None
     if face_right - face_left > crop_width:
         return None
 
@@ -532,6 +554,40 @@ def _face_safe_crop_bounds(
     if lower > upper:
         return None
     return lower, upper
+
+
+def _face_fits_vertical_crop(
+    observation: FaceObservation,
+    frame_height: int,
+    crop_top: int,
+    crop_height: int,
+    *,
+    padding_fraction: float = 0.35,
+    minimum_padding: int = 16,
+) -> bool:
+    """Return True only when the complete face box plus headroom fits vertically."""
+    if (
+        frame_height <= 0
+        or crop_height <= 0
+        or observation.height <= 0
+        or not 0.0 <= observation.y <= 1.0
+    ):
+        return False
+
+    centre = float(observation.y) * frame_height
+    half_height = float(observation.height) * frame_height / 2
+    padding = max(float(minimum_padding), half_height * padding_fraction)
+    face_top = centre - half_height - padding
+    face_bottom = centre + half_height + padding
+    crop_bottom = crop_top + crop_height
+
+    # Keep the margin inside both the source frame and the actual crop.
+    return (
+        face_top >= 0.0
+        and face_bottom <= float(frame_height)
+        and face_top >= float(crop_top)
+        and face_bottom <= float(crop_bottom)
+    )
 
 
 def _face_safe_crop_left(

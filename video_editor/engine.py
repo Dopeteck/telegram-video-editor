@@ -22,7 +22,12 @@ from .editorial import (
     detect_burned_in_captions,
     validate_editorial_cues,
 )
-from .visual import analyze_video, build_face_crop_x_expression, detect_primary_content_band
+from .visual import (
+    _face_fits_vertical_crop,
+    analyze_video,
+    build_face_crop_x_expression,
+    detect_primary_content_band,
+)
 from .director import EditorialProfile, GraphicCue, validate_editorial_direction
 
 SUPPORTED_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}
@@ -56,7 +61,7 @@ Return JSON only:
 Rules:
 - B-roll: use only supplied catalogue IDs; never invent an asset. At most 2 cues, 2–8 seconds each, non-overlapping. Each cue MUST include an exact, contiguous transcript quote in "evidence". The quote must be spoken during that cue. Only select an asset when at least two distinctive words/concepts in the evidence also appear in its description or tags (or one highly distinctive 8+ character term). If the available footage does not clearly match, return no B-roll cue. Never use a merely mood-adjacent or generic shot.
 - Framing: keep the source camera framing fixed. NEVER propose punch-ins, zooms, face-tracking crops, or simulated camera movement. Natural cuts already present in the source are sufficient.
-- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode, an energy level, and a visual_treatment. Use podcast_monochrome ONLY for real podcast/interview footage with visible speakers and a usable face-aware portrait crop. Fill the 9:16 canvas with the sharp speaker footage: detect and crop an existing landscape band out of blurred portrait padding, or make a vertical crop from landscape input. Reposition that fixed-size crop only when a different speaker position persists; do not add animated zooms or arbitrary movement. If no reliable face position is available, use a stable centre crop. Use grayscale with restrained contrast, compact uppercase phrase captions only when needed, and minimal overlays. Never crop through a face or head. The crop must contain every detected visible face box with margin; if faces are not reliably detected or all visible speakers cannot fit, preserve the original portrait canvas or contain the complete landscape source on a blurred 9:16 background instead of using a guessed centre crop. Do not propose B-roll, callouts, cards, or decorative graphics for this treatment.
+- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode, an energy level, and a visual_treatment. Use podcast_monochrome ONLY for real podcast/interview footage with visible speakers. Preserve an already-portrait source unless a clearly bounded, plausible landscape panel is detected inside blurred padding. A candidate panel must have a landscape aspect ratio of approximately 1.2–2.2; local changes in texture or contrast are not enough to classify a panel. For landscape input, create a vertical crop only when reliable face detections support it. Reposition a fixed-size crop only when the current crop would clip a detected face. Every detected face must fit inside the crop with horizontal and vertical headroom. If face detection is missing, the face box is too large, or the face/head margin would cross any crop edge, preserve the original portrait canvas or contain the complete landscape source on a blurred 9:16 background. Never guess a centre crop. Do not add animated zooms or arbitrary movement. Use grayscale with restrained contrast, compact uppercase phrase captions only when needed, and minimal overlays. Do not propose B-roll, callouts, cards, or decorative graphics for this treatment.
 - Graphic cues: choose at most 3 moments that genuinely benefit from a designed motion-graphic treatment. Each is 1.6–4.5 seconds, non-overlapping, and has a kind of impact, stat, quote, or step. The headline MUST be an exact contiguous phrase spoken during that exact time window. Optional detail must also be an exact spoken phrase at that time. A stat headline must contain a number or symbol that was actually spoken. Never invent statistics, labels presented as facts, or explanations. Use no graphic when the footage already communicates clearly.
 - Callouts: legacy simple emphasis only; choose at most 2, exact transcript phrases, 1.5–5 seconds. Do not duplicate a graphic cue or place one over a graphic cue.
 - Graphic cards are not subtitles. Keep the important subject visible and avoid covering source captions.
@@ -2125,12 +2130,22 @@ def prepare_podcast_portrait(
     if band is not None:
         band_top = band_y / max(1, height)
         band_bottom = (band_y + crop_height) / max(1, height)
+        # Face detections in the blurred duplicate above/below the sharp panel
+        # are background artefacts. Keep only detections centred in the panel,
+        # then validate their complete face boxes against its vertical bounds.
         usable_faces = tuple(
             face for face in usable_faces
-            if band_top - 0.04 <= face.y <= band_bottom + 0.04
+            if band_top <= face.y <= band_bottom
         )
 
-    x_expression = build_face_crop_x_expression(usable_faces, width, crop_width)
+    vertical_faces_fit = bool(usable_faces) and all(
+        _face_fits_vertical_crop(face, height, band_y, crop_height)
+        for face in usable_faces
+    )
+    x_expression = (
+        build_face_crop_x_expression(usable_faces, width, crop_width)
+        if vertical_faces_fit else None
+    )
     if x_expression is None:
         if band is not None:
             return input_path, {
@@ -2140,6 +2155,7 @@ def prepare_podcast_portrait(
                 "source_height": height,
                 "speaker_tracking": "safe full-canvas fallback; no face crop",
                 "face_observations_used": len(usable_faces),
+                "vertical_face_bounds_checked": bool(usable_faces),
                 "safe_face_crop": True,
             }
         _render_contained_podcast_canvas(input_path, output_path, duration)
@@ -2152,6 +2168,7 @@ def prepare_podcast_portrait(
             "output_height": 1280,
             "speaker_tracking": "safe full-source fallback; no face crop",
             "face_observations_used": len(usable_faces),
+            "vertical_face_bounds_checked": bool(usable_faces),
             "safe_face_crop": True,
         }
 
@@ -2189,8 +2206,9 @@ def prepare_podcast_portrait(
         "crop_height": crop_height,
         "output_width": output_width,
         "output_height": output_height,
-        "speaker_tracking": "face-bounds-aware; every sampled face kept fully inside crop; fixed crop size; no zoom",
+        "speaker_tracking": "face-bounds-aware; horizontal and vertical face/head margins validated; fixed crop size; no zoom",
         "face_observations_used": len(usable_faces),
+        "vertical_face_bounds_checked": True,
         "safe_face_crop": True,
     }
 

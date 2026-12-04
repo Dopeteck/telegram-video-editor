@@ -3,6 +3,31 @@ import subprocess
 
 import pytest
 
+
+
+def _write_embedded_speaker_source(path, duration=2.0):
+    import cv2
+    import numpy as np
+
+    width, height = 360, 640
+    rng = np.random.default_rng(4)
+    noise = rng.integers(0, 80, size=(height, width, 3), dtype=np.uint8)
+    blurred_background = cv2.GaussianBlur(noise, (0, 0), sigmaX=18)
+    yy, xx = np.indices((200, width))
+    checker = ((xx // 4 + yy // 4) % 2 * 210 + 20).astype(np.uint8)
+    checker = cv2.cvtColor(checker, cv2.COLOR_GRAY2BGR)
+
+    fps = 12
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+    )
+    assert writer.isOpened()
+    for _ in range(max(1, round(duration * fps))):
+        frame = blurred_background.copy()
+        frame[220:420] = checker
+        writer.write(frame)
+    writer.release()
+
 from video_editor.engine import (
     BrollCue,
     CalloutCue,
@@ -182,16 +207,7 @@ def test_podcast_portrait_expands_sharp_speaker_band_to_full_frame_and_tracks_sp
 
     source = tmp_path / "embedded-landscape.mp4"
     output = tmp_path / "podcast-portrait.mp4"
-    subprocess.run(
-        [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=2",
-            "-vf", "pad=360:640:0:220:color=black",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    _write_embedded_speaker_source(source, duration=2.0)
     faces = [
         FaceObservation(0.0, 0.55, 0.50, 0.05, 0.10),
         FaceObservation(0.1, 0.54, 0.50, 0.05, 0.10),
@@ -208,7 +224,7 @@ def test_podcast_portrait_expands_sharp_speaker_band_to_full_frame_and_tracks_sp
     assert rendered == output
     assert manifest["applied"] is True
     assert "sharp speaker panel" in manifest["reason"]
-    assert manifest["speaker_tracking"] == "face-bounds-aware; every sampled face kept fully inside crop; fixed crop size; no zoom"
+    assert manifest["speaker_tracking"] == "face-bounds-aware; horizontal and vertical face/head margins validated; fixed crop size; no zoom"
     assert manifest["face_observations_used"] == len(faces)
     assert manifest["source_band_y"] > 0
     details = probe_video(output)
@@ -242,7 +258,7 @@ def test_landscape_podcast_uses_full_frame_vertical_crop_instead_of_blurred_pill
     rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
     assert rendered == output
     assert manifest["applied"] is True
-    assert manifest["speaker_tracking"] == "face-bounds-aware; every sampled face kept fully inside crop; fixed crop size; no zoom"
+    assert manifest["speaker_tracking"] == "face-bounds-aware; horizontal and vertical face/head margins validated; fixed crop size; no zoom"
     assert manifest["face_observations_used"] == len(faces)
     details = probe_video(output)
     assert details["width"] == 720
@@ -306,16 +322,7 @@ def test_podcast_portrait_without_face_detections_preserves_complete_source(tmp_
 
     source = tmp_path / "portrait-with-speaker-band.mp4"
     output = tmp_path / "must-not-centre-crop.mp4"
-    subprocess.run(
-        [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=1",
-            "-vf", "pad=360:640:0:220:color=black",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    _write_embedded_speaker_source(source, duration=1.0)
     rendered, manifest = prepare_podcast_portrait(source, output, (), 1.0)
     assert rendered == source
     assert manifest["applied"] is False
@@ -337,3 +344,49 @@ def test_create_edit_plan_allows_slow_cpu_ollama_and_reports_timeout(monkeypatch
     transcript = [SimpleNamespace(start=0.0, end=1.0, text="The speaker explains the point.")]
     with pytest.raises(RuntimeError, match="did not return within 900 seconds"):
         engine.create_edit_plan(transcript, 1.0, [])
+
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
+def test_podcast_portrait_falls_back_when_face_headroom_does_not_fit_panel(tmp_path):
+    from video_editor.engine import prepare_podcast_portrait
+    from video_editor.visual import FaceObservation
+
+    source = tmp_path / "embedded-landscape.mp4"
+    output = tmp_path / "unsafe-vertical-face-crop.mp4"
+    _write_embedded_speaker_source(source, duration=2.0)
+    # The detected face centre is in the panel, but the full face/head box
+    # plus margin would cross the panel's top and bottom boundaries.
+    faces = [FaceObservation(0.5, 0.55, 0.50, 0.05, 0.60)]
+    rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
+
+    assert rendered == source
+    assert manifest["applied"] is False
+    assert manifest["safe_face_crop"] is True
+    assert manifest["vertical_face_bounds_checked"] is True
+    assert "preserved the complete original portrait canvas" in manifest["reason"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
+def test_native_portrait_with_narrow_texture_band_is_preserved_unchanged(tmp_path):
+    source = tmp_path / "native-portrait.mp4"
+    output = tmp_path / "must-stay-native-portrait.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=360x640:r=12:d=2",
+            "-f", "lavfi", "-i", "color=c=gray:s=360x143:r=12:d=2,noise=alls=80:allf=t+u:all_seed=7",
+            "-filter_complex", "[0:v][1:v]overlay=0:248[v]",
+            "-map", "[v]", "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    from video_editor.engine import prepare_podcast_portrait
+
+    rendered, manifest = prepare_podcast_portrait(source, output, (), 2.0)
+
+    assert rendered == source
+    assert manifest["applied"] is False
+    assert "preserved source framing" in manifest["reason"]

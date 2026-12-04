@@ -309,3 +309,41 @@ def test_detect_primary_content_band_finds_sharp_foreground_not_blurred_padding(
     top, band_height = band
     assert 190 <= top <= 225
     assert 145 <= band_height <= 185
+
+
+
+def test_vertical_face_bounds_require_headroom_inside_the_crop():
+    from video_editor.visual import FaceObservation, _face_fits_vertical_crop
+
+    safely_inside = FaceObservation(0.0, 0.50, 0.50, 0.10, 0.20)
+    too_high = FaceObservation(0.0, 0.50, 0.30, 0.10, 0.20)
+    too_low = FaceObservation(0.0, 0.50, 0.70, 0.10, 0.20)
+
+    assert _face_fits_vertical_crop(safely_inside, 1000, 200, 600)
+    assert not _face_fits_vertical_crop(too_high, 1000, 300, 400)
+    assert not _face_fits_vertical_crop(too_low, 1000, 300, 400)
+
+
+def test_content_band_detector_rejects_narrow_detail_strip_in_portrait_source(tmp_path):
+    import cv2
+    import numpy as np
+
+    video = tmp_path / "portrait-with-narrow-detail-strip.mp4"
+    width, height = 360, 640
+    writer = cv2.VideoWriter(
+        str(video), cv2.VideoWriter_fourcc(*"mp4v"), 12, (width, height)
+    )
+    assert writer.isOpened()
+    rng = np.random.default_rng(7)
+    for _ in range(24):
+        frame = np.zeros((height, width, 3), dtype=np.uint8)
+        # A high-detail centre strip is deliberately too wide/thin to be a
+        # plausible 16:9 landscape panel. Texture-only detection used to
+        # mistake this for the speaker panel and zoom into it.
+        frame[248:391] = rng.integers(
+            0, 256, size=(143, width, 3), dtype=np.uint8
+        )
+        writer.write(frame)
+    writer.release()
+
+    assert detect_primary_content_band(video, 2.0) is None
