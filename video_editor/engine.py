@@ -22,7 +22,7 @@ from .editorial import (
     detect_burned_in_captions,
     validate_editorial_cues,
 )
-from .visual import analyze_video
+from .visual import analyze_video, build_face_crop_x_expression, detect_primary_content_band
 from .director import EditorialProfile, GraphicCue, validate_editorial_direction
 
 SUPPORTED_VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm"}
@@ -56,7 +56,7 @@ Return JSON only:
 Rules:
 - B-roll: use only supplied catalogue IDs; never invent an asset. At most 2 cues, 2–8 seconds each, non-overlapping. Each cue MUST include an exact, contiguous transcript quote in "evidence". The quote must be spoken during that cue. Only select an asset when at least two distinctive words/concepts in the evidence also appear in its description or tags (or one highly distinctive 8+ character term). If the available footage does not clearly match, return no B-roll cue. Never use a merely mood-adjacent or generic shot.
 - Framing: keep the source camera framing fixed. NEVER propose punch-ins, zooms, face-tracking crops, or simulated camera movement. Natural cuts already present in the source are sufficient.
-- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode, an energy level, and a visual_treatment. Use podcast_monochrome ONLY for real podcast/interview footage with a visible speaking person. Preserve any existing portrait canvas and its complete blurred-fill layout; for landscape input, contain the whole source inside a blurred 9:16 canvas. Never crop the speaker panel to fill the frame. Use grayscale with restrained contrast, compact uppercase phrase captions only when needed, and minimal overlays. Do not propose B-roll, callouts, cards, or decorative graphics for this treatment.
+- Editorial profile: classify the actual clip using BOTH the transcript and inspected frames. Choose one supported content_type, one visual_mode, an energy level, and a visual_treatment. Use podcast_monochrome ONLY for real podcast/interview footage with visible speakers and a usable face-aware portrait crop. Fill the 9:16 canvas with the sharp speaker footage: detect and crop an existing landscape band out of blurred portrait padding, or make a vertical crop from landscape input. Reposition that fixed-size crop only when a different speaker position persists; do not add animated zooms or arbitrary movement. If no reliable face position is available, use a stable centre crop. Use grayscale with restrained contrast, compact uppercase phrase captions only when needed, and minimal overlays. Do not propose B-roll, callouts, cards, or decorative graphics for this treatment.
 - Graphic cues: choose at most 3 moments that genuinely benefit from a designed motion-graphic treatment. Each is 1.6–4.5 seconds, non-overlapping, and has a kind of impact, stat, quote, or step. The headline MUST be an exact contiguous phrase spoken during that exact time window. Optional detail must also be an exact spoken phrase at that time. A stat headline must contain a number or symbol that was actually spoken. Never invent statistics, labels presented as facts, or explanations. Use no graphic when the footage already communicates clearly.
 - Callouts: legacy simple emphasis only; choose at most 2, exact transcript phrases, 1.5–5 seconds. Do not duplicate a graphic cue or place one over a graphic cue.
 - Graphic cards are not subtitles. Keep the important subject visible and avoid covering source captions.
@@ -2030,47 +2030,64 @@ def prepare_podcast_portrait(
     faces,
     duration: float,
 ) -> tuple[Path, dict[str, Any]]:
-    """Prepare a fixed-framing 9:16 podcast canvas without tracking or zooming.
+    """Fill a 9:16 podcast canvas with sharp speaker footage.
 
-    Already-portrait sources are returned byte-for-byte unchanged. This is
-    important for clips that already contain a sharp landscape panel with a
-    blurred duplicate filling the portrait canvas: cropping the sharp band
-    would enlarge the speaker and discard the intended layout.
-
-    Landscape sources are placed whole inside a blurred 9:16 background.
+    For existing portrait exports with a sharp landscape panel over blurred
+    padding, detect and crop that foreground band. For landscape sources, crop
+    a vertical 9:16 window from the full frame. Face observations provide a
+    stable, piecewise horizontal crop position so the visible speaker remains
+    in frame as shots change; the crop size stays fixed and there are no
+    animated zooms. Native portrait footage without an inset band is preserved.
     """
     details = probe_video(input_path)
     width, height = details["width"], details["height"]
     ratio = width / max(1, height)
 
-    if ratio <= 0.80:
+    band = detect_primary_content_band(input_path, duration)
+    if band is not None:
+        band_y, crop_height = band
+        reason = "detected and expanded the sharp speaker panel from blurred portrait padding"
+    elif ratio >= 1.05:
+        band_y, crop_height = 0, height
+        reason = "created a full-frame vertical crop from landscape podcast footage"
+    else:
         return input_path, {
             "applied": False,
-            "reason": "source is already portrait; preserved the complete existing 9:16 canvas",
+            "reason": "native portrait source has no inset landscape panel; preserved source framing",
             "source_width": width,
             "source_height": height,
-            "speaker_tracking": "disabled; fixed source framing",
+            "speaker_tracking": "not needed; native portrait source",
             "face_observations_used": 0,
         }
 
+    crop_height = min(height - band_y, max(2, crop_height))
+    crop_width = min(width, int(round(crop_height * 9.0 / 16.0)))
+    crop_width -= crop_width % 2
+    crop_height -= crop_height % 2
+    if crop_width < 2 or crop_height < 2:
+        raise RuntimeError("Podcast speaker crop geometry was too small for a 9:16 output.")
+
+    usable_faces = tuple(faces or ())
+    if band is not None:
+        band_top = band_y / max(1, height)
+        band_bottom = (band_y + crop_height) / max(1, height)
+        usable_faces = tuple(
+            face for face in usable_faces
+            if band_top - 0.04 <= face.y <= band_bottom + 0.04
+        )
+
+    x_expression = build_face_crop_x_expression(usable_faces, width, crop_width)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    canvas_width, canvas_height = 1080, 1920
+    output_width, output_height = 720, 1280
     video_filter = (
-        f"split=2[bgsrc][fgsrc];"
-        f"[bgsrc]scale={canvas_width}:{canvas_height}:force_original_aspect_ratio=increase,"
-        f"crop={canvas_width}:{canvas_height},boxblur=24:2,"
-        f"eq=brightness=-0.30:saturation=0.75,setsar=1[bg];"
-        f"[fgsrc]scale={canvas_width}:{canvas_height}:force_original_aspect_ratio=decrease,"
-        f"format=yuva420p,"
-        f"pad={canvas_width}:{canvas_height}:(ow-iw)/2:(oh-ih)/2:color=black@0,"
-        f"setsar=1[fg];"
-        f"[bg][fg]overlay=0:0:eof_action=pass:shortest=1,format=yuv420p[vout]"
+        f"crop={crop_width}:{crop_height}:x='{x_expression}':y={band_y},"
+        f"scale={output_width}:{output_height}:flags=lanczos,setsar=1"
     )
     command = [
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-i", str(input_path),
-        "-filter_complex", video_filter,
-        "-map", "[vout]", "-map", "0:a?",
+        "-vf", video_filter,
+        "-map", "0:v:0", "-map", "0:a?",
         "-t", f"{duration:.3f}",
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k",
@@ -2079,18 +2096,27 @@ def prepare_podcast_portrait(
     try:
         subprocess.run(command, check=True, capture_output=True, text=True)
     except subprocess.CalledProcessError as exc:
-        raise RuntimeError(f"Fixed-framing podcast canvas failed: {(exc.stderr or '')[-1200:]}") from exc
+        raise RuntimeError(f"Podcast speaker reframe failed: {(exc.stderr or '')[-1200:]}") from exc
     if not output_path.is_file() or output_path.stat().st_size == 0:
-        raise RuntimeError("Fixed-framing podcast canvas did not produce an output file.")
+        raise RuntimeError("Podcast speaker reframe did not produce an output file.")
+
     return output_path, {
         "applied": True,
-        "reason": "complete landscape source contained inside blurred 9:16 canvas",
+        "reason": reason,
         "source_width": width,
         "source_height": height,
-        "output_width": canvas_width,
-        "output_height": canvas_height,
-        "speaker_tracking": "disabled; fixed full-source framing",
-        "face_observations_used": 0,
+        "source_band_y": band_y,
+        "source_band_height": crop_height,
+        "crop_width": crop_width,
+        "crop_height": crop_height,
+        "output_width": output_width,
+        "output_height": output_height,
+        "speaker_tracking": (
+            "stable face-position changes; fixed crop size; no zoom"
+            if usable_faces else
+            "fixed centre crop; no reliable face observations"
+        ),
+        "face_observations_used": len(usable_faces),
     }
 
 
