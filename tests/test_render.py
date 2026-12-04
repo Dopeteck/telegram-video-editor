@@ -3,6 +3,31 @@ import subprocess
 
 import pytest
 
+
+
+def _write_embedded_speaker_source(path, duration=2.0):
+    import cv2
+    import numpy as np
+
+    width, height = 360, 640
+    rng = np.random.default_rng(4)
+    noise = rng.integers(0, 80, size=(height, width, 3), dtype=np.uint8)
+    blurred_background = cv2.GaussianBlur(noise, (0, 0), sigmaX=18)
+    yy, xx = np.indices((200, width))
+    checker = ((xx // 4 + yy // 4) % 2 * 210 + 20).astype(np.uint8)
+    checker = cv2.cvtColor(checker, cv2.COLOR_GRAY2BGR)
+
+    fps = 12
+    writer = cv2.VideoWriter(
+        str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height)
+    )
+    assert writer.isOpened()
+    for _ in range(max(1, round(duration * fps))):
+        frame = blurred_background.copy()
+        frame[220:420] = checker
+        writer.write(frame)
+    writer.release()
+
 from video_editor.engine import (
     BrollCue,
     CalloutCue,
@@ -182,16 +207,7 @@ def test_podcast_portrait_expands_sharp_speaker_band_to_full_frame_and_tracks_sp
 
     source = tmp_path / "embedded-landscape.mp4"
     output = tmp_path / "podcast-portrait.mp4"
-    subprocess.run(
-        [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=2",
-            "-vf", "pad=360:640:0:220:color=black",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    _write_embedded_speaker_source(source, duration=2.0)
     faces = [
         FaceObservation(0.0, 0.55, 0.50, 0.05, 0.10),
         FaceObservation(0.1, 0.54, 0.50, 0.05, 0.10),
@@ -306,16 +322,7 @@ def test_podcast_portrait_without_face_detections_preserves_complete_source(tmp_
 
     source = tmp_path / "portrait-with-speaker-band.mp4"
     output = tmp_path / "must-not-centre-crop.mp4"
-    subprocess.run(
-        [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=1",
-            "-vf", "pad=360:640:0:220:color=black",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    _write_embedded_speaker_source(source, duration=1.0)
     rendered, manifest = prepare_podcast_portrait(source, output, (), 1.0)
     assert rendered == source
     assert manifest["applied"] is False
@@ -347,16 +354,7 @@ def test_podcast_portrait_falls_back_when_face_headroom_does_not_fit_panel(tmp_p
 
     source = tmp_path / "embedded-landscape.mp4"
     output = tmp_path / "unsafe-vertical-face-crop.mp4"
-    subprocess.run(
-        [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=2",
-            "-vf", "pad=360:640:0:220:color=black",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
-        ],
-        check=True,
-        capture_output=True,
-    )
+    _write_embedded_speaker_source(source, duration=2.0)
     # The detected face centre is in the panel, but the full face/head box
     # plus margin would cross the panel's top and bottom boundaries.
     faces = [FaceObservation(0.5, 0.55, 0.50, 0.05, 0.60)]
