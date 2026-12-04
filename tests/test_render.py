@@ -193,15 +193,15 @@ def test_podcast_portrait_expands_sharp_speaker_band_to_full_frame_and_tracks_sp
         capture_output=True,
     )
     faces = [
-        FaceObservation(0.0, 0.55, 0.50, 0.12, 0.18),
-        FaceObservation(0.1, 0.54, 0.50, 0.12, 0.18),
-        FaceObservation(0.2, 0.56, 0.50, 0.12, 0.18),
-        FaceObservation(0.8, 0.34, 0.50, 0.12, 0.18),
-        FaceObservation(0.9, 0.35, 0.50, 0.12, 0.18),
-        FaceObservation(1.0, 0.34, 0.50, 0.12, 0.18),
-        FaceObservation(1.5, 0.55, 0.50, 0.12, 0.18),
-        FaceObservation(1.6, 0.56, 0.50, 0.12, 0.18),
-        FaceObservation(1.7, 0.55, 0.50, 0.12, 0.18),
+        FaceObservation(0.0, 0.55, 0.50, 0.05, 0.10),
+        FaceObservation(0.1, 0.54, 0.50, 0.05, 0.10),
+        FaceObservation(0.2, 0.56, 0.50, 0.05, 0.10),
+        FaceObservation(0.8, 0.34, 0.50, 0.05, 0.10),
+        FaceObservation(0.9, 0.35, 0.50, 0.05, 0.10),
+        FaceObservation(1.0, 0.34, 0.50, 0.05, 0.10),
+        FaceObservation(1.5, 0.55, 0.50, 0.05, 0.10),
+        FaceObservation(1.6, 0.56, 0.50, 0.05, 0.10),
+        FaceObservation(1.7, 0.55, 0.50, 0.05, 0.10),
     ]
     rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
 
