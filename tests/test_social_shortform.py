@@ -19,6 +19,7 @@ from video_editor.engine import (
     render_compacted_speech_video,
     validate_social_cut_plan,
     audit_campaign_relevance,
+    audit_shortform_story_arc,
     validate_campaign_brief,
 )
 
@@ -481,6 +482,74 @@ def test_social_cut_planner_uses_local_ollama_and_validates_the_returned_json(mo
         "content_type": "interview",
     }
 
+    story_review = {
+        "complete": True,
+        "score": 9,
+        "opening_quote": "The like button changes word4 word5",
+        "development_quote": "word20 word21 word22 word23 word24 word25 word26 word27",
+        "payoff_quote": "word42 word43 word44 word45 word46 word47.",
+        "explanation": "The opening identifies the topic, the middle explains it, and the ending resolves the point.",
+    }
+    calls = []
+
+    class FakeResponse:
+        def __init__(self, response_payload):
+            self.response_payload = response_payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "message": {"content": json.dumps(self.response_payload)}
+            }).encode("utf-8")
+
+    def fake_urlopen(request, timeout):
+        body = json.loads(request.data.decode("utf-8"))
+        system_prompt = body["messages"][0]["content"]
+        prompt = json.loads(body["messages"][1]["content"])
+        calls.append((system_prompt, prompt))
+        if "VIRAL-MOMENT SELECTION" in system_prompt:
+            assert prompt["target_duration_seconds"] == {"minimum": 40, "maximum": 60}
+            assert "The like button" in prompt["transcript"]
+            assert "strongest potentially shareable passage" in system_prompt
+            assert prompt["campaign_brief"] is None
+            return FakeResponse(payload)
+        assert "independent, strict short-form story-arc editor" in system_prompt
+        assert prompt["selected_source_range"]["start_seconds"] == 0.0
+        assert "The like button" in prompt["transcript_excerpt"]
+        return FakeResponse(story_review)
+
+    monkeypatch.setattr("video_editor.engine.urllib.request.urlopen", fake_urlopen)
+    plan = create_social_cut_plan(transcript, 55.0)
+    assert len(calls) == 2
+    assert plan.focus == "Like-button psychology"
+    assert plan.content_type == "interview"
+    assert plan.story_arc_score == 9
+    assert len(plan.story_arc_evidence_quotes) == 3
+
+
+def test_story_arc_gate_rejects_a_grammatical_excerpt_that_stops_before_the_payoff(monkeypatch):
+    transcript = _long_transcript()
+    plan = engine.SocialCutPlan(
+        start=0.0,
+        end=47.2,
+        hook_quote="The like button changes",
+        focus="Like-button psychology",
+        reason="The proposed section has complete sentences at both edges.",
+    )
+    assessment = {
+        "complete": False,
+        "score": 5,
+        "opening_quote": "The like button changes word4 word5",
+        "development_quote": "word20 word21 word22 word23 word24 word25 word26 word27",
+        "payoff_quote": "word42 word43 word44 word45 word46 word47.",
+        "explanation": "The excerpt ends before the speaker finishes explaining the point.",
+    }
+
     class FakeResponse:
         def __enter__(self):
             return self
@@ -489,22 +558,55 @@ def test_social_cut_planner_uses_local_ollama_and_validates_the_returned_json(mo
             return False
 
         def read(self):
-            return json.dumps({"message": {"content": json.dumps(payload)}}).encode("utf-8")
+            return json.dumps({
+                "message": {"content": json.dumps(assessment)}
+            }).encode("utf-8")
 
-    def fake_urlopen(request, timeout):
-        body = json.loads(request.data.decode("utf-8"))
-        prompt = json.loads(body["messages"][1]["content"])
-        assert prompt["target_duration_seconds"] == {"minimum": 40, "maximum": 60}
-        assert "The like button" in prompt["transcript"]
-        assert "VIRAL-MOMENT SELECTION" in body["messages"][0]["content"]
-        assert "strongest potentially shareable passage" in body["messages"][0]["content"]
-        assert prompt["campaign_brief"] is None
-        return FakeResponse()
+    monkeypatch.setattr(
+        "video_editor.engine.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(),
+    )
+    with pytest.raises(ValueError, match="story-arc gate rejected"):
+        audit_shortform_story_arc(plan, transcript)
 
-    monkeypatch.setattr("video_editor.engine.urllib.request.urlopen", fake_urlopen)
-    plan = create_social_cut_plan(transcript, 55.0)
-    assert plan.focus == "Like-button psychology"
-    assert plan.content_type == "interview"
+
+def test_story_arc_gate_rejects_evidence_that_is_not_in_the_opening_middle_and_payoff_windows(monkeypatch):
+    transcript = _long_transcript()
+    plan = engine.SocialCutPlan(
+        start=0.0,
+        end=47.2,
+        hook_quote="The like button changes",
+        focus="Like-button psychology",
+        reason="A proposed self-contained discussion.",
+    )
+    assessment = {
+        "complete": True,
+        "score": 9,
+        "opening_quote": "The like button changes word4 word5",
+        "development_quote": "word20 word21 word22 word23 word24 word25 word26 word27",
+        # This is a real quote, but it appears at the opening rather than the payoff.
+        "payoff_quote": "The like button changes word4 word5",
+        "explanation": "The model claims the clip has a complete arc.",
+    }
+
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return json.dumps({
+                "message": {"content": json.dumps(assessment)}
+            }).encode("utf-8")
+
+    monkeypatch.setattr(
+        "video_editor.engine.urllib.request.urlopen",
+        lambda request, timeout: FakeResponse(),
+    )
+    with pytest.raises(ValueError, match="payoff_quote is outside"):
+        audit_shortform_story_arc(plan, transcript)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
@@ -681,7 +783,15 @@ def test_campaign_aware_social_planner_sends_brief_and_runs_independent_audit(mo
         "supporting_quotes": [evidence],
         "explanation": "The spoken passage directly addresses the campaign objective.",
     }
-    responses = [selection, assessment]
+    story_review = {
+        "complete": True,
+        "score": 9,
+        "opening_quote": "Social media platforms use likes to reinforce approval seeking among teenagers.",
+        "development_quote": "discussion60 discussion61 discussion62 discussion63 discussion64 discussion65 discussion66 discussion67",
+        "payoff_quote": "discussion150 discussion151 discussion152 discussion153 discussion154 discussion155",
+        "explanation": "The passage introduces the design mechanism, develops its effect, and closes the discussion.",
+    }
+    responses = [selection, story_review, assessment]
     calls = []
 
     class FakeResponse:
@@ -711,7 +821,7 @@ def test_campaign_aware_social_planner_sends_brief_and_runs_independent_audit(mo
         transcript[0].end + 1.0,
         campaign_brief=brief,
     )
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert "CAMPAIGN-AWARE SELECTION" in calls[0][0]
     assert "The campaign brief, not generic virality" in calls[0][0]
     assert "VIRAL-MOMENT SELECTION" not in calls[0][0]
@@ -720,7 +830,10 @@ def test_campaign_aware_social_planner_sends_brief_and_runs_independent_audit(mo
     assert "does NOT require the speaker to" in calls[0][0]
     assert calls[0][1]["campaign_brief"] == brief
     assert calls[0][1]["target_duration_seconds"] == {"minimum": 40, "maximum": 60}
-    assert calls[1][1]["campaign_brief"] == brief
+    assert "independent, strict short-form story-arc editor" in calls[1][0]
+    assert "selected_source_range" in calls[1][1]
+    assert calls[2][1]["campaign_brief"] == brief
+    assert plan.story_arc_score == 9
     assert plan.campaign_relevance_score == 9
     assert plan.campaign_evidence_quotes == (evidence,)
 
