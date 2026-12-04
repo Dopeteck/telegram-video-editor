@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import re
 import subprocess
 import urllib.error
@@ -506,19 +507,15 @@ def detect_primary_content_band(
     return source_top, source_band_height
 
 
-def _face_safe_crop_left(
+def _face_safe_crop_bounds(
     observation: FaceObservation,
     frame_width: int,
     crop_width: int,
     *,
     padding_fraction: float = 0.25,
     minimum_padding: int = 12,
-) -> int | None:
-    """Return a crop-left coordinate that contains the complete detected face box.
-
-    A None result means the proposed 9:16 crop cannot safely contain the face
-    (or the combined visible-speaker box) with a little breathing room.
-    """
+) -> tuple[int, int] | None:
+    """Return the allowed crop-left interval that fully contains the face box."""
     if frame_width <= 0 or crop_width <= 0 or observation.width <= 0:
         return None
     max_left = max(0, frame_width - crop_width)
@@ -530,13 +527,31 @@ def _face_safe_crop_left(
     if face_right - face_left > crop_width:
         return None
 
-    # crop_left must be no greater than face_left, and crop_right must reach
-    # face_right. Round inward so the safety margin is not lost to rounding.
-    lower = max(0, int(face_right - crop_width) + (1 if (face_right - crop_width) % 1 else 0))
-    upper = min(max_left, int(face_left))
+    lower = max(0, math.ceil(face_right - crop_width))
+    upper = min(max_left, math.floor(face_left))
     if lower > upper:
         return None
-    desired = int(round(centre - crop_width / 2))
+    return lower, upper
+
+
+def _face_safe_crop_left(
+    observation: FaceObservation,
+    frame_width: int,
+    crop_width: int,
+    *,
+    padding_fraction: float = 0.25,
+    minimum_padding: int = 12,
+) -> int | None:
+    """Return a centred crop-left coordinate that contains the complete face box."""
+    bounds = _face_safe_crop_bounds(
+        observation, frame_width, crop_width,
+        padding_fraction=padding_fraction,
+        minimum_padding=minimum_padding,
+    )
+    if bounds is None:
+        return None
+    lower, upper = bounds
+    desired = int(round(float(observation.x) * frame_width - crop_width / 2))
     return max(lower, min(upper, desired))
 
 
@@ -545,11 +560,12 @@ def build_face_crop_x_expression(
     frame_width: int,
     crop_width: int,
 ) -> str | None:
-    """Build a piecewise crop that contains every sampled face box with margin.
+    """Build a crop expression that keeps every sampled face box fully visible.
 
-    Each sampled position is retained so a brief speaker change cannot be
-    silently ignored by the crop. If any observed face box cannot fit, the
-    caller must fall back to the complete source instead of guessing.
+    The crop remains fixed while its current position still contains the face.
+    It moves only when the next sampled face box would otherwise be clipped.
+    If any observed face box cannot fit, the caller must preserve/contain the
+    complete source instead of guessing a crop.
     """
     max_left = max(0, frame_width - crop_width)
     if max_left == 0 or not observations:
@@ -562,23 +578,28 @@ def build_face_crop_x_expression(
     if not ordered:
         return None
 
-    positions: list[int] = []
-    for item in ordered:
-        position = _face_safe_crop_left(item, frame_width, crop_width)
-        if position is None:
-            return None
-        positions.append(position)
+    first_position = _face_safe_crop_left(ordered[0], frame_width, crop_width)
+    if first_position is None:
+        return None
+    states: list[tuple[float, int]] = [(float(ordered[0].timestamp), first_position)]
+    current = first_position
 
-    # Switch halfway between observations. This follows a speaker after a
-    # camera cut instead of holding the first crop through a later face change.
-    states: list[tuple[float, int]] = [(float(ordered[0].timestamp), positions[0])]
     for index in range(1, len(ordered)):
-        if positions[index] == positions[index - 1]:
+        bounds = _face_safe_crop_bounds(ordered[index], frame_width, crop_width)
+        if bounds is None:
+            return None
+        lower, upper = bounds
+        if lower <= current <= upper:
             continue
+
+        # Move only when the current crop would cut the next observed face.
+        desired = int(round(float(ordered[index].x) * frame_width - crop_width / 2))
+        target = max(lower, min(upper, desired))
         switch_at = (
             float(ordered[index - 1].timestamp) + float(ordered[index].timestamp)
         ) / 2
-        states.append((switch_at, positions[index]))
+        states.append((switch_at, target))
+        current = target
 
     expression = str(states[-1][1])
     for state_index in range(len(states) - 1, 0, -1):
