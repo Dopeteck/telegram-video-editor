@@ -1542,7 +1542,7 @@ def create_edit_plan(
     *,
     model: str = "qwen3:4b-instruct-2507-q4_K_M",
     ollama_url: str = "http://127.0.0.1:11434",
-    timeout_seconds: int = 300,
+    timeout_seconds: int = 900,
     visual_context: dict[str, Any] | None = None,
 ) -> EditPlan:
     if not transcript and visual_context is None:
@@ -1597,6 +1597,17 @@ def create_edit_plan(
         detail = exc.read(1200).decode("utf-8", errors="replace")
         raise RuntimeError(f"Ollama failed with HTTP {exc.code}: {detail}") from exc
     except (urllib.error.URLError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", None)
+        timed_out = (
+            isinstance(exc, TimeoutError)
+            or isinstance(reason, TimeoutError)
+            or "timed out" in str(exc).casefold()
+        )
+        if timed_out:
+            raise RuntimeError(
+                f"Ollama editorial planning did not return within {timeout_seconds} seconds "
+                f"at {ollama_url}; the local model may still be loading or generating on CPU."
+            ) from exc
         raise RuntimeError(f"Cannot reach Ollama at {ollama_url}: {exc}") from exc
     try:
         payload = json.loads(result.get("message", {}).get("content", ""))

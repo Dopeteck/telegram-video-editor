@@ -321,3 +321,19 @@ def test_podcast_portrait_without_face_detections_preserves_complete_source(tmp_
     assert manifest["applied"] is False
     assert "preserved the complete original portrait canvas" in manifest["reason"]
     assert manifest["safe_face_crop"] is True
+
+
+
+def test_create_edit_plan_allows_slow_cpu_ollama_and_reports_timeout(monkeypatch):
+    from types import SimpleNamespace
+    from urllib.error import URLError
+
+    from video_editor import engine
+
+    def timeout_request(*args, **kwargs):
+        raise URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(engine.urllib.request, "urlopen", timeout_request)
+    transcript = [SimpleNamespace(start=0.0, end=1.0, text="The speaker explains the point.")]
+    with pytest.raises(RuntimeError, match="did not return within 900 seconds"):
+        engine.create_edit_plan(transcript, 1.0, [])
