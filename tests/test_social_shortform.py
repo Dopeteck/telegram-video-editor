@@ -520,7 +520,7 @@ def test_social_cut_planner_uses_local_ollama_and_validates_the_returned_json(mo
             return FakeResponse(payload)
         assert "independent, strict short-form story-arc editor" in system_prompt
         assert prompt["selected_source_range"]["start_seconds"] == 0.0
-        assert "The like button" in prompt["transcript_excerpt"]
+        assert "[00:00.00] The" in prompt["transcript_excerpt"]
         return FakeResponse(story_review)
 
     monkeypatch.setattr("video_editor.engine.urllib.request.urlopen", fake_urlopen)
