@@ -208,7 +208,7 @@ def test_podcast_portrait_expands_sharp_speaker_band_to_full_frame_and_tracks_sp
     assert rendered == output
     assert manifest["applied"] is True
     assert "sharp speaker panel" in manifest["reason"]
-    assert manifest["speaker_tracking"] == "stable face-position changes; fixed crop size; no zoom"
+    assert manifest["speaker_tracking"] == "face-bounds-aware; every sampled face kept fully inside crop; fixed crop size; no zoom"
     assert manifest["face_observations_used"] == len(faces)
     assert manifest["source_band_y"] > 0
     details = probe_video(output)
@@ -242,7 +242,7 @@ def test_landscape_podcast_uses_full_frame_vertical_crop_instead_of_blurred_pill
     rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
     assert rendered == output
     assert manifest["applied"] is True
-    assert manifest["speaker_tracking"] == "stable face-position changes; fixed crop size; no zoom"
+    assert manifest["speaker_tracking"] == "face-bounds-aware; every sampled face kept fully inside crop; fixed crop size; no zoom"
     assert manifest["face_observations_used"] == len(faces)
     details = probe_video(output)
     assert details["width"] == 720
@@ -285,3 +285,39 @@ def test_face_safe_crop_refuses_to_cut_off_multiple_visible_speakers():
     # in a narrow 9:16 crop. The caller must use the full-source fallback.
     combined = FaceObservation(0.0, 0.50, 0.50, 0.62, 0.28)
     assert build_face_crop_x_expression([combined], frame_width=1000, crop_width=320) is None
+
+
+
+def test_face_crop_expression_switches_for_a_later_speaker_position():
+    from video_editor.visual import FaceObservation, build_face_crop_x_expression
+
+    observations = [
+        FaceObservation(0.0, 0.25, 0.50, 0.12, 0.20),
+        FaceObservation(1.0, 0.75, 0.50, 0.12, 0.20),
+    ]
+    expression = build_face_crop_x_expression(observations, frame_width=1000, crop_width=320)
+    assert expression is not None
+    assert "0.500" in expression
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
+def test_podcast_portrait_without_face_detections_preserves_complete_source(tmp_path):
+    from video_editor.engine import prepare_podcast_portrait
+
+    source = tmp_path / "portrait-with-speaker-band.mp4"
+    output = tmp_path / "must-not-centre-crop.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=360x200:rate=12:duration=1",
+            "-vf", "pad=360:640:0:220:color=black",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    rendered, manifest = prepare_podcast_portrait(source, output, (), 1.0)
+    assert rendered == source
+    assert manifest["applied"] is False
+    assert "preserved the complete original portrait canvas" in manifest["reason"]
+    assert manifest["safe_face_crop"] is True
