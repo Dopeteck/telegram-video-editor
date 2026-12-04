@@ -372,6 +372,9 @@ class SocialCutPlan:
     campaign_relevance_score: int | None = None
     campaign_evidence_quotes: tuple[str, ...] = ()
     campaign_relevance_rationale: str = ""
+    story_arc_score: int | None = None
+    story_arc_evidence_quotes: tuple[str, ...] = ()
+    story_arc_rationale: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -886,6 +889,189 @@ def validate_social_cut_plan(
 
 
 
+def audit_shortform_story_arc(
+    plan: SocialCutPlan,
+    transcript: list[TranscriptSegment],
+    *,
+    model: str = "qwen3:4b-instruct-2507-q4_K_M",
+    ollama_url: str = "http://127.0.0.1:11434",
+    timeout_seconds: int = 150,
+) -> SocialCutPlan:
+    """Independently verify that a short-form cut contains one complete idea.
+
+    Sentence-safe timestamps alone do not make a useful excerpt: a passage can
+    begin and end on grammatical sentences while still starting mid-topic or
+    stopping before the explanation/payoff. This second editorial pass checks
+    the actual selected words and requires time-grounded evidence for its
+    opening, development, and resolution.
+    """
+    excerpt = _campaign_transcript_window(transcript, plan.start, plan.end)
+    if not excerpt.strip():
+        raise ValueError("Story-arc review could not read spoken words inside the selected passage.")
+
+    system_prompt = """You are an independent, strict short-form story-arc editor.
+Judge ONLY the selected timestamped speech. Do not trust the candidate title,
+hook, focus, or rationale as proof that the clip is complete.
+
+A usable clip must communicate ONE substantial idea or topic as a self-contained
+mini-discussion:
+1. OPENING: the first seconds identify the subject, question, problem, claim,
+   or situation clearly enough for a viewer who has not seen the source. Reject
+   mid-sentence starts, dangling references ("this", "that", "they", "it"),
+   unexplained pronouns, dependent clauses, and contextless reactions.
+2. DEVELOPMENT: the speaker materially explains, supports, illustrates, or
+   develops that same idea. A topic mention followed by unrelated talk is not
+   substantial development.
+3. RESOLUTION: the selected ending delivers the answer, conclusion, implication,
+   example payoff, punchline, or a natural completed stopping point for the same
+   idea. Reject clips that end just before the speaker explains the important
+   point, changes topic, or leaves a question hanging.
+The opening, middle, and ending must belong to the same discussion. Do not
+confuse grammatical sentence boundaries with a complete topic: complete
+sentences can still form an incomplete or arbitrary excerpt. A clip is not
+complete merely because its first and last sentences are grammatically complete.
+
+Do not demand a formal summary or artificial conclusion when the speaker has
+already made a complete point. Preserve the speaker's actual meaning and do not
+invent context. Prefer rejecting a weak passage over approving an excerpt that
+needs the surrounding podcast to make sense.
+
+Return JSON only:
+{
+  "complete": true,
+  "score": 9,
+  "opening_quote": "an exact contiguous quote of at least 5 words from the first 8 seconds",
+  "development_quote": "an exact contiguous quote of at least 8 words from the middle development",
+  "payoff_quote": "an exact contiguous quote of at least 5 words from the final part",
+  "explanation": "why the topic is understandable, developed, and resolved"
+}
+Rules:
+- Set complete=true only when all three stages are genuinely present and discuss one
+  coherent idea. Otherwise set complete=false and explain the specific missing stage.
+- Score from 0 to 10. A score of 8 or higher is required.
+- All three evidence quotes must be exact, contiguous words spoken in the supplied
+  transcript excerpt. Never paraphrase or repair a quote.
+- The opening quote must occur within 8 seconds of the selected start.
+- The development quote must be after the opening and before the final section.
+- The payoff quote must occur within the final 35 percent of the selected passage.
+- A true result with missing, invented, mistimed, or out-of-order evidence is invalid.
+- Do not reward visual style, editing polish, emotional intensity, or generic virality.
+"""
+    request_body = {
+        "model": model,
+        "stream": False,
+        "format": "json",
+        "keep_alive": "5m",
+        "options": {"temperature": 0.0, "num_ctx": 8192, "num_predict": 450},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "candidate_focus": plan.focus,
+                        "candidate_reason": plan.reason,
+                        "selected_source_range": {
+                            "start_seconds": round(plan.start, 3),
+                            "end_seconds": round(plan.end, 3),
+                        },
+                        "transcript_excerpt": excerpt,
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        ],
+    }
+    request = urllib.request.Request(
+        ollama_url.rstrip("/") + "/api/chat",
+        data=json.dumps(request_body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+            result = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(1200).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Short-form story-arc review failed with HTTP {exc.code}: {detail}") from exc
+    except (urllib.error.URLError, TimeoutError) as exc:
+        raise RuntimeError(f"Cannot reach Ollama for short-form story-arc review: {exc}") from exc
+
+    try:
+        assessment = json.loads(result.get("message", {}).get("content", ""))
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Ollama returned an invalid short-form story-arc assessment.") from exc
+    if not isinstance(assessment, dict):
+        raise ValueError("Short-form story-arc assessment must be a JSON object.")
+
+    complete = assessment.get("complete") is True
+    try:
+        score = float(assessment.get("score", 0))
+    except (TypeError, ValueError):
+        score = 0.0
+    explanation = re.sub(r"\\s+", " ", str(assessment.get("explanation") or "").strip())[:600]
+
+    duration = plan.end - plan.start
+    opening_range = (plan.start - 0.25, min(plan.end, plan.start + 8.0) + 0.25)
+    development_range = (
+        plan.start + max(4.0, duration * 0.18),
+        plan.end - max(8.0, duration * 0.18),
+    )
+    payoff_range = (
+        max(plan.start + duration * 0.65, plan.end - 14.0),
+        plan.end + 0.25,
+    )
+    quote_specs = (
+        ("opening_quote", 5, opening_range, plan.start + 3.0),
+        ("development_quote", 8, development_range, plan.start + duration * 0.48),
+        ("payoff_quote", 5, payoff_range, plan.end - 5.0),
+    )
+    grounded_quotes: list[str] = []
+    quote_windows: list[tuple[float, float]] = []
+    errors: list[str] = []
+    for field, minimum_words, (low, high), near in quote_specs:
+        quote = re.sub(r"\\s+", " ", str(assessment.get(field) or "")).strip()
+        tokens = re.findall(r"[a-z0-9]+(?:'[a-z0-9]+)?", quote.casefold())
+        if len(tokens) < minimum_words:
+            errors.append(f"{field} must contain at least {minimum_words} exact spoken words")
+            continue
+        window = _find_timed_phrase(quote, transcript, near=near)
+        if window is None:
+            errors.append(f"{field} is not an exact contiguous phrase in the transcript")
+            continue
+        quote_start, quote_end = window
+        if quote_start < low or quote_end > high:
+            errors.append(f"{field} is outside its required part of the selected passage")
+            continue
+        grounded_quotes.append(quote)
+        quote_windows.append(window)
+
+    if len(quote_windows) == 3:
+        if not (
+            quote_windows[0][1] <= quote_windows[1][0]
+            and quote_windows[1][1] <= quote_windows[2][0]
+        ):
+            errors.append("opening, development, and payoff evidence are not in chronological order")
+
+    if not complete or not math.isfinite(score) or score < 8.0 or errors:
+        reasons = []
+        if not complete:
+            reasons.append("the reviewer did not find a complete standalone discussion")
+        if not math.isfinite(score) or score < 8.0:
+            reasons.append(f"story-arc score {score if math.isfinite(score) else 0:.1f}/10 is below 8")
+        reasons.extend(errors)
+        if explanation:
+            reasons.append(explanation)
+        raise ValueError("Short-form story-arc gate rejected this cut: " + "; ".join(reasons))
+
+    return replace(
+        plan,
+        story_arc_score=int(round(score)),
+        story_arc_evidence_quotes=tuple(grounded_quotes),
+        story_arc_rationale=explanation,
+    )
+
+
 def _campaign_transcript_window(
     transcript: list[TranscriptSegment],
     start: float,
@@ -1056,7 +1242,7 @@ def create_social_cut_plan(
     timeout_seconds: int = 180,
     campaign_brief: str = "",
 ) -> SocialCutPlan:
-    """Select one complete 35–60 second campaign-relevant or viral passage."""
+    """Select and independently audit one complete 35–60 second short-form discussion."""
     if not transcript or not any(segment.words for segment in transcript):
         raise ValueError("Social short-form editing requires speech and word-level timestamps.")
 
@@ -1078,9 +1264,13 @@ Return JSON only with this exact shape:
 }
 Rules:
 - Choose a single continuous passage between 40 and 60 seconds long. Never stitch unrelated parts together.
-- Prefer a strong opening hook in the first 3 seconds, a clear development, and a satisfying payoff or conclusion.
-- Keep one central idea. Exclude later topic drift, tangents, repeated explanations, long dead-air pauses, and setup that does not help the story.
+- The selected passage must be a complete, substantial discussion that a first-time viewer can understand without watching the surrounding podcast.
+- The first sentence must introduce the actual subject, question, problem, or claim. Never begin with an unexplained "this/that/it/they", a dependent clause, a reaction, or a continuation that needs earlier context.
+- The middle must materially explain or develop that same topic with reasoning, an example, a story, or useful detail. A passing topic mention is not enough.
+- The final section must complete the discussion with its answer, conclusion, implication, example payoff, punchline, or natural stopping point. Never cut just before the important explanation or payoff.
+- Keep one central idea from opening through ending. Exclude topic drift, tangents, repeated explanations, long dead-air pauses, and setup that does not help the story.
 - Use the timestamps from the transcript. Start and end at complete spoken-sentence boundaries, not merely word boundaries; do not cut a word or a sentence in half.
+- Do not mistake two complete sentences for a complete topic: the selected start, development, and ending must form one understandable mini-discussion.
 - Never open on a dangling clause, a preposition, or a continuation such as "on", "and then", or "because" unless it is the first word of a complete sentence in the transcript.
 - Never finish on an unfinished clause or trailing connector such as "and", "but", "then", or "there's". End after the last complete sentence that fits the target duration.
 - The hook_quote MUST be an exact contiguous spoken phrase from within the first 8 seconds of the selected passage.
@@ -1169,6 +1359,12 @@ content; never use rage-bait, misleading clipping, or invented claims.
         reason = str(payload.get("reason") or "No passage was shown to fit the campaign.")
         raise ValueError(f"No campaign-suitable passage found: {reason[:400]}")
     plan = validate_social_cut_plan(payload, transcript, source_duration)
+    # A campaign relevance pass answers "is this on brief?"; it does not answer
+    # "does this excerpt make sense on its own?". Apply the independent story-arc
+    # gate to both short-form presets before any campaign-specific review.
+    plan = audit_shortform_story_arc(
+        plan, transcript, model=model, ollama_url=ollama_url,
+    )
     if brief:
         plan = audit_campaign_relevance(
             plan, transcript, brief, model=model, ollama_url=ollama_url,
