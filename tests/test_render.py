@@ -262,3 +262,26 @@ def test_viral_opening_title_is_static_and_does_not_create_a_zoom():
     assert "enable='between(t,0,2.8)'" in graph
     assert "scale=" not in graph
     assert "zoom" not in graph
+
+
+
+def test_face_safe_crop_keeps_the_entire_face_box_inside_the_frame():
+    from video_editor.visual import FaceObservation, _face_safe_crop_left
+
+    face = FaceObservation(0.0, 0.80, 0.50, 0.15, 0.24)
+    crop_left = _face_safe_crop_left(face, frame_width=1000, crop_width=320)
+    assert crop_left is not None
+    centre = face.x * 1000
+    half = face.width * 1000 / 2
+    padding = max(12, half * 0.25)
+    assert crop_left <= centre - half - padding
+    assert crop_left + 320 >= centre + half + padding
+
+
+def test_face_safe_crop_refuses_to_cut_off_multiple_visible_speakers():
+    from video_editor.visual import FaceObservation, build_face_crop_x_expression
+
+    # This represents the union of two face boxes whose total width cannot fit
+    # in a narrow 9:16 crop. The caller must use the full-source fallback.
+    combined = FaceObservation(0.0, 0.50, 0.50, 0.62, 0.28)
+    assert build_face_crop_x_expression([combined], frame_width=1000, crop_width=320) is None
