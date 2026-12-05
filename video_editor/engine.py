@@ -1733,7 +1733,7 @@ def _render_karaoke_words(
         elif separator:
             rendered.append(separator)
         duration_cs = max(1, int(round((word.end - word.start) * 100)))
-        rendered.append(f"{{\kf{duration_cs}}}{token}")
+        rendered.append(f"{{\\kf{duration_cs}}}{token}")
         line_chars += len(token) + (1 if separator else 0)
     return "".join(rendered)
 
