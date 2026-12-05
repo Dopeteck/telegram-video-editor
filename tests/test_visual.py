@@ -3,7 +3,9 @@ import json
 from video_editor.editorial import PunchInCue
 from video_editor.visual import (
     build_face_crop_x_expression,
+    build_face_crop_y_expression,
     detect_primary_content_band,
+    _select_primary_face_rectangle,
     FaceObservation,
     VisualAnalysis,
     apply_face_focus,
@@ -347,3 +349,39 @@ def test_content_band_detector_rejects_narrow_detail_strip_in_portrait_source(tm
     writer.release()
 
     assert detect_primary_content_band(video, 2.0) is None
+
+
+def test_primary_face_selection_tracks_the_largest_face_instead_of_unioning_every_detection():
+    rectangles = [
+        (90, 40, 34, 36),
+        (410, 70, 86, 94),
+        (255, 55, 52, 58),
+    ]
+
+    selected = _select_primary_face_rectangle(rectangles, frame_width=640)
+
+    assert selected == (410, 70, 86, 94)
+    assert selected[2] < 100
+
+
+def test_vertical_face_crop_expression_shifts_only_when_the_next_face_needs_headroom():
+    observations = [
+        FaceObservation(0.0, 0.50, 0.28, 0.10, 0.10),
+        FaceObservation(1.0, 0.50, 0.72, 0.10, 0.10),
+    ]
+
+    expression = build_face_crop_y_expression(
+        observations, frame_height=1000, crop_height=400, preferred_top=200
+    )
+
+    assert expression is not None
+    assert expression.startswith(r"if(lt(t\\,0.500)\\,200\\,")
+    assert "520" in expression
+
+
+def test_vertical_face_crop_expression_rejects_a_face_taller_than_the_crop():
+    too_tall = [FaceObservation(0.0, 0.50, 0.50, 0.10, 0.80)]
+
+    assert build_face_crop_y_expression(
+        too_tall, frame_height=1000, crop_height=300, preferred_top=350
+    ) is None
