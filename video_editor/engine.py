@@ -1710,13 +1710,21 @@ def _caption_word_chunks(
     return chunks
 
 
-def _render_karaoke_words(words: list[TranscriptWord], max_chars: int) -> str:
+def _render_karaoke_words(
+    words: list[TranscriptWord],
+    max_chars: int,
+    *,
+    uppercase: bool = False,
+) -> str:
+    """Render word-timed karaoke tags, optionally preserving a display case."""
     rendered: list[str] = []
     line_chars = 0
     for word in words:
         token = _clean_caption_word(word.text)
         if not token:
             continue
+        if uppercase:
+            token = token.upper()
         separator = " " if line_chars else ""
         if line_chars and line_chars + len(token) + 1 > max_chars:
             rendered.append(r"\N")
@@ -1725,10 +1733,9 @@ def _render_karaoke_words(words: list[TranscriptWord], max_chars: int) -> str:
         elif separator:
             rendered.append(separator)
         duration_cs = max(1, int(round((word.end - word.start) * 100)))
-        rendered.append(f"{{\\kf{duration_cs}}}{token}")
+        rendered.append(f"{{\kf{duration_cs}}}{token}")
         line_chars += len(token) + (1 if separator else 0)
     return "".join(rendered)
-
 
 def write_ass_captions(
     transcript: list[TranscriptSegment],
@@ -1738,19 +1745,20 @@ def write_ass_captions(
     *,
     style: str = "karaoke",
 ) -> None:
-    """Write either the existing word-highlight captions or compact podcast phrases."""
+    """Write timed karaoke captions in either standard or compact podcast styling."""
     if style not in {"karaoke", "podcast"}:
         raise ValueError("caption style must be 'karaoke' or 'podcast'.")
     if style == "podcast":
         font_size = max(22, min(42, int(height * 0.022)))
         margin_h = max(24, int(width * 0.06))
-        margin_v = 0
+        # Bottom-centre placement with a 12% safe margin above the frame edge.
+        margin_v = max(72, int(height * 0.12))
         max_chars = max(16, int((width - 2 * margin_h) / (font_size * 0.56)))
         style_line = (
-            f"Style: Default,Liberation Sans Narrow,{font_size},&H00FFFFFF,&H00FFFFFF,"
-            f"&H00000000,&H00000000,-1,0,1,2,1,5,{margin_h},{margin_h},{margin_v},1"
+            f"Style: Default,Liberation Sans Narrow,{font_size},&H00FFFFFF,&H0000FFFF,"
+            f"&H00000000,&H00000000,-1,0,1,2,1,2,{margin_h},{margin_h},{margin_v},1"
         )
-        position = f"{{\\an5\\pos({width // 2},{round(height * 0.40)})}}"
+        position = ""
     else:
         font_size = max(34, min(64, int(height * 0.032)))
         margin_h = max(48, int(width * 0.075))
@@ -1787,10 +1795,9 @@ def write_ass_captions(
                 end = min(segment.end, chunk[-1].end)
                 if end <= start:
                     continue
-                if style == "podcast":
-                    caption = " ".join(_clean_caption_word(word.text) for word in chunk).upper()
-                else:
-                    caption = _render_karaoke_words(chunk, max_chars)
+                caption = _render_karaoke_words(
+                    chunk, max_chars, uppercase=(style == "podcast")
+                )
                 if caption:
                     lines.append(
                         f"Dialogue: 0,{_ass_timestamp(start)},{_ass_timestamp(end)},Default,,0,0,0,,{position}{caption}"
