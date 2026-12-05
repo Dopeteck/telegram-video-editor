@@ -1755,7 +1755,7 @@ def write_ass_captions(
         margin_v = max(72, int(height * 0.12))
         max_chars = max(16, int((width - 2 * margin_h) / (font_size * 0.56)))
         style_line = (
-            f"Style: Default,Liberation Sans Narrow,{font_size},&H00FFFFFF,&H0000FFFF,"
+            f"Style: Default,Liberation Sans Narrow,{font_size},&H0000FFFF,&H00FFFFFF,"
             f"&H00000000,&H00000000,-1,0,1,2,1,2,{margin_h},{margin_h},{margin_v},1"
         )
         position = ""
