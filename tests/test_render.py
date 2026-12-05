@@ -224,7 +224,7 @@ def test_podcast_portrait_expands_sharp_speaker_band_to_full_frame_and_tracks_sp
     assert rendered == output
     assert manifest["applied"] is True
     assert "sharp speaker panel" in manifest["reason"]
-    assert manifest["speaker_tracking"] == "face-bounds-aware; horizontal and vertical face/head margins validated; fixed crop size; no zoom"
+    assert manifest["speaker_tracking"] == "primary-face-aware; horizontal and vertical face/head margins validated; crop shifts only when needed; fixed crop size; no zoom"
     assert manifest["face_observations_used"] == len(faces)
     assert manifest["source_band_y"] > 0
     details = probe_video(output)
@@ -258,7 +258,7 @@ def test_landscape_podcast_uses_full_frame_vertical_crop_instead_of_blurred_pill
     rendered, manifest = prepare_podcast_portrait(source, output, faces, 2.0)
     assert rendered == output
     assert manifest["applied"] is True
-    assert manifest["speaker_tracking"] == "face-bounds-aware; horizontal and vertical face/head margins validated; fixed crop size; no zoom"
+    assert manifest["speaker_tracking"] == "primary-face-aware; horizontal and vertical face/head margins validated; crop shifts only when needed; fixed crop size; no zoom"
     assert manifest["face_observations_used"] == len(faces)
     details = probe_video(output)
     assert details["width"] == 720
