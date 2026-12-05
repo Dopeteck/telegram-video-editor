@@ -23,9 +23,9 @@ from .editorial import (
     validate_editorial_cues,
 )
 from .visual import (
-    _face_fits_vertical_crop,
     analyze_video,
     build_face_crop_x_expression,
+    build_face_crop_y_expression,
     detect_primary_content_band,
 )
 from .director import EditorialProfile, GraphicCue, validate_editorial_direction
@@ -2138,44 +2138,58 @@ def prepare_podcast_portrait(
             if band_top <= face.y <= band_bottom
         )
 
-    vertical_faces_fit = bool(usable_faces) and all(
-        _face_fits_vertical_crop(face, height, band_y, crop_height)
-        for face in usable_faces
+    x_expression = build_face_crop_x_expression(usable_faces, width, crop_width)
+    y_expression = build_face_crop_y_expression(
+        usable_faces, height, crop_height, preferred_top=band_y
     )
-    x_expression = (
-        build_face_crop_x_expression(usable_faces, width, crop_width)
-        if vertical_faces_fit else None
-    )
-    if x_expression is None:
+    if x_expression is None or y_expression is None:
+        failed_axes = []
+        if x_expression is None:
+            failed_axes.append("horizontal")
+        if y_expression is None:
+            failed_axes.append("vertical")
+        failure_reason = (
+            "safe " + " and ".join(failed_axes) +
+            " speaker crop could not be established from primary-face observations"
+        )
         if band is not None:
             return input_path, {
                 "applied": False,
-                "reason": "face detection could not prove a safe crop for every visible speaker; preserved the complete original portrait canvas",
+                "reason": failure_reason + "; preserved the complete original portrait canvas",
                 "source_width": width,
                 "source_height": height,
+                "source_band_y": band_y,
+                "source_band_height": crop_height,
+                "crop_width": crop_width,
                 "speaker_tracking": "safe full-canvas fallback; no face crop",
                 "face_observations_used": len(usable_faces),
+                "primary_face_tracking": "largest plausible face per sampled frame",
+                "horizontal_crop_checked": True,
                 "vertical_face_bounds_checked": bool(usable_faces),
+                "crop_validation_failure": failed_axes,
                 "safe_face_crop": True,
             }
         _render_contained_podcast_canvas(input_path, output_path, duration)
         return output_path, {
             "applied": True,
-            "reason": "face detection could not prove a safe crop for every visible speaker; contained the complete landscape source on a blurred 9:16 canvas",
+            "reason": failure_reason + "; contained the complete landscape source on a blurred 9:16 canvas",
             "source_width": width,
             "source_height": height,
             "output_width": 720,
             "output_height": 1280,
             "speaker_tracking": "safe full-source fallback; no face crop",
             "face_observations_used": len(usable_faces),
+            "primary_face_tracking": "largest plausible face per sampled frame",
+            "horizontal_crop_checked": True,
             "vertical_face_bounds_checked": bool(usable_faces),
+            "crop_validation_failure": failed_axes,
             "safe_face_crop": True,
         }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_width, output_height = 720, 1280
     video_filter = (
-        f"crop={crop_width}:{crop_height}:x='{x_expression}':y={band_y},"
+        f"crop={crop_width}:{crop_height}:x='{x_expression}':y='{y_expression}',"
         f"scale={output_width}:{output_height}:flags=lanczos,setsar=1"
     )
     command = [
@@ -2206,8 +2220,10 @@ def prepare_podcast_portrait(
         "crop_height": crop_height,
         "output_width": output_width,
         "output_height": output_height,
-        "speaker_tracking": "face-bounds-aware; horizontal and vertical face/head margins validated; fixed crop size; no zoom",
+        "speaker_tracking": "primary-face-aware; horizontal and vertical face/head margins validated; crop shifts only when needed; fixed crop size; no zoom",
         "face_observations_used": len(usable_faces),
+        "primary_face_tracking": "largest plausible face per sampled frame",
+        "crop_y_expression": y_expression,
         "vertical_face_bounds_checked": True,
         "safe_face_crop": True,
     }
