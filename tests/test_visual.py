@@ -375,7 +375,7 @@ def test_vertical_face_crop_expression_shifts_only_when_the_next_face_needs_head
     )
 
     assert expression is not None
-    assert expression.startswith(r"if(lt(t\\,0.500)\\,200\\,")
+    assert expression.startswith("if(lt(t\\,0.500)\\,200\\,")
     assert "520" in expression
 
 
