@@ -171,7 +171,7 @@ def test_podcast_monochrome_filter_suppresses_broll_zoom_and_graphics():
     assert graph.endswith("null[vout]")
 
 
-def test_podcast_caption_style_uses_uppercase_phrase_beats_without_karaoke(tmp_path):
+def test_podcast_captions_use_bottom_aligned_uppercase_karaoke_highlights(tmp_path):
     from video_editor.engine import write_ass_captions
 
     words = (
@@ -191,13 +191,15 @@ def test_podcast_caption_style_uses_uppercase_phrase_beats_without_karaoke(tmp_p
     write_ass_captions(transcript, path, 720, 1280, style="podcast")
     content = path.read_text(encoding="utf-8")
     dialogue = [line for line in content.splitlines() if line.startswith("Dialogue:")]
+    style = next(line for line in content.splitlines() if line.startswith("Style: Default"))
     assert len(dialogue) == 2
-    assert "THIS IS A TEST" in dialogue[0]
-    assert "OF THE PODCAST CAPTION." in dialogue[1]
-    assert r"\an5\pos(360,512)" in dialogue[0]
-    assert r"\kf" not in content
-    assert "Liberation Sans Narrow" in content
-
+    assert r"{\kf25}THIS" in dialogue[0]
+    assert r"{\kf25}IS" in dialogue[0]
+    assert r"{\kf25}OF" in dialogue[1]
+    assert r"\pos(" not in dialogue[0]
+    assert "&H00FFFFFF,&H0000FFFF" in style
+    assert ",2,43,43,153,1" in style
+    assert "Liberation Sans Narrow" in style
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is not installed")
