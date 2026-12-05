@@ -201,6 +201,40 @@ def parse_vision_response(content: str, timestamps: Sequence[float]) -> tuple[Fr
     return tuple(insights)
 
 
+def _select_primary_face_rectangle(rectangles, frame_width: int) -> tuple[int, int, int, int] | None:
+    """Choose one primary face per sampled frame instead of merging all detections.
+
+    A union of every Haar rectangle can span two speakers or include distant
+    false positives. That oversized synthetic box then makes a valid portrait
+    crop impossible. The portrait reframer follows the largest plausible face
+    in each sample; successive samples allow it to follow speaker/camera cuts.
+    """
+    candidates: list[tuple[int, int, int, int]] = []
+    for rectangle in rectangles:
+        try:
+            x, y, width, height = (int(value) for value in rectangle[:4])
+        except (TypeError, ValueError):
+            continue
+        if width <= 0 or height <= 0:
+            continue
+        aspect = width / float(height)
+        if not 0.55 <= aspect <= 1.45:
+            continue
+        candidates.append((x, y, width, height))
+
+    if not candidates:
+        return None
+
+    centre = max(0, int(frame_width)) / 2.0
+    return max(
+        candidates,
+        key=lambda face: (
+            face[2] * face[3],
+            -abs((face[0] + face[2] / 2.0) - centre),
+        ),
+    )
+
+
 def _extract_samples_and_faces(
     video_path: Path,
     duration: float,
@@ -245,23 +279,17 @@ def _extract_samples_and_faces(
                 minSize=(max(24, int(frame.shape[1] * 0.035)), max(24, int(frame.shape[0] * 0.035))),
             )
             if len(rectangles):
-                # Keep the union of every detected face, not just the largest
-                # one. A portrait crop must contain all visible speakers or
-                # fall back to a full-source canvas.
                 frame_height, frame_width = frame.shape[:2]
-                left = min(int(rect[0]) for rect in rectangles)
-                top = min(int(rect[1]) for rect in rectangles)
-                right = max(int(rect[0]) + int(rect[2]) for rect in rectangles)
-                bottom = max(int(rect[1]) + int(rect[3]) for rect in rectangles)
-                face_width = max(1, right - left)
-                face_height = max(1, bottom - top)
-                faces.append(FaceObservation(
-                    timestamp=float(timestamp),
-                    x=max(0.0, min(1.0, (float(left) + float(right)) / 2 / frame_width)),
-                    y=max(0.0, min(1.0, (float(top) + float(bottom)) / 2 / frame_height)),
-                    width=max(0.0, min(1.0, float(face_width) / frame_width)),
-                    height=max(0.0, min(1.0, float(face_height) / frame_height)),
-                ))
+                primary_face = _select_primary_face_rectangle(rectangles, frame_width)
+                if primary_face is not None:
+                    left, top, face_width, face_height = primary_face
+                    faces.append(FaceObservation(
+                        timestamp=float(timestamp),
+                        x=max(0.0, min(1.0, (float(left) + face_width / 2.0) / frame_width)),
+                        y=max(0.0, min(1.0, (float(top) + face_height / 2.0) / frame_height)),
+                        width=max(0.0, min(1.0, float(face_width) / frame_width)),
+                        height=max(0.0, min(1.0, float(face_height) / frame_height)),
+                    ))
             if round(timestamp, 2) in sample_set:
                 ok, encoded = cv2.imencode(
                     ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 72]
@@ -588,6 +616,99 @@ def _face_fits_vertical_crop(
         and face_top >= float(crop_top)
         and face_bottom <= float(crop_bottom)
     )
+
+
+def _face_safe_crop_y_bounds(
+    observation: FaceObservation,
+    frame_height: int,
+    crop_height: int,
+    *,
+    padding_fraction: float = 0.35,
+    minimum_padding: int = 16,
+) -> tuple[int, int] | None:
+    """Return the allowed crop-top interval that contains a face plus headroom."""
+    if (
+        frame_height <= 0
+        or crop_height <= 0
+        or observation.height <= 0
+        or not 0.0 <= observation.y <= 1.0
+    ):
+        return None
+
+    max_top = max(0, frame_height - crop_height)
+    centre = float(observation.y) * frame_height
+    half_height = float(observation.height) * frame_height / 2.0
+    padding = max(float(minimum_padding), half_height * padding_fraction)
+    face_top = centre - half_height - padding
+    face_bottom = centre + half_height + padding
+
+    if (
+        face_top < 0.0
+        or face_bottom > float(frame_height)
+        or face_bottom - face_top > crop_height
+    ):
+        return None
+
+    lower = max(0, math.ceil(face_bottom - crop_height))
+    upper = min(max_top, math.floor(face_top))
+    if lower > upper:
+        return None
+    return lower, upper
+
+
+def build_face_crop_y_expression(
+    observations: Sequence[FaceObservation],
+    frame_height: int,
+    crop_height: int,
+    *,
+    preferred_top: int = 0,
+) -> str | None:
+    """Build a safe vertical crop expression and shift only when a head would clip.
+
+    The preferred first position is normally the top of the detected sharp
+    speaker panel. If a face needs a little extra headroom above or below that
+    panel, the fixed-height 9:16 crop can move into the surrounding canvas while
+    retaining the complete face. It never shrinks the face box or guesses a
+    crop when the required margin cannot fit inside the source.
+    """
+    if frame_height <= 0 or crop_height <= 0 or crop_height > frame_height or not observations:
+        return None
+
+    ordered = sorted(observations, key=lambda item: item.timestamp)
+    first_bounds = _face_safe_crop_y_bounds(ordered[0], frame_height, crop_height)
+    if first_bounds is None:
+        return None
+
+    lower, upper = first_bounds
+    current = max(lower, min(upper, int(preferred_top)))
+    states: list[tuple[float, int]] = [(float(ordered[0].timestamp), current)]
+
+    for index in range(1, len(ordered)):
+        bounds = _face_safe_crop_y_bounds(ordered[index], frame_height, crop_height)
+        if bounds is None:
+            return None
+        lower, upper = bounds
+        if lower <= current <= upper:
+            continue
+
+        desired = int(round(
+            float(ordered[index].y) * frame_height - crop_height / 2.0
+        ))
+        target = max(lower, min(upper, desired))
+        switch_at = (
+            float(ordered[index - 1].timestamp) + float(ordered[index].timestamp)
+        ) / 2.0
+        states.append((switch_at, target))
+        current = target
+
+    expression = str(states[-1][1])
+    for state_index in range(len(states) - 1, 0, -1):
+        switch_at = states[state_index][0]
+        previous_position = states[state_index - 1][1]
+        expression = (
+            f"if(lt(t\\,{switch_at:.3f})\\,{previous_position}\\,{expression})"
+        )
+    return expression
 
 
 def _face_safe_crop_left(
