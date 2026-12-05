@@ -197,7 +197,7 @@ def test_podcast_captions_use_bottom_aligned_uppercase_karaoke_highlights(tmp_pa
     assert r"{\kf25}IS" in dialogue[0]
     assert r"{\kf25}OF" in dialogue[1]
     assert r"\pos(" not in dialogue[0]
-    assert "&H00FFFFFF,&H0000FFFF" in style
+    assert "&H0000FFFF,&H00FFFFFF" in style
     assert ",2,43,43,153,1" in style
     assert "Liberation Sans Narrow" in style
 
